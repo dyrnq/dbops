@@ -32,6 +32,14 @@ import picocli.CommandLine;
 public class Main implements Runnable {
     private static final Logger log = LoggerFactory.getLogger(Main.class);
 
+    /**
+     * solon-aot 处理期标识。
+     *
+     * <p>solon-aot 在构建期会以 main 入口拉起一次应用来采集 native-image 元信息，
+     * 此时不能退出 JVM，否则元数据还没落盘进程就没了。
+     */
+    private static final String AOT_PROCESSING = "solon.aot.processing";
+
     public static String homeAbsolutePath(String home, String appName) {
         String homeAbsolutePath = "";
         String systemUserDir = SystemUtils.getUserHome().getAbsolutePath();
@@ -66,7 +74,9 @@ public class Main implements Runnable {
 
         int code = cmd.execute(args);
 
-        System.exit(code);
+        if (System.getProperty(AOT_PROCESSING) == null) {
+            System.exit(code);
+        }
     }
 
     @Override

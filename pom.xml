@@ -22,6 +22,8 @@
         <project.reporting.outputEncoding>UTF-8</project.reporting.outputEncoding>
         <maven.compiler.source>17</maven.compiler.source>
         <maven.compiler.target>17</maven.compiler.target>
+        <!-- native-image 构建插件版本(覆盖 solon-parent 的 0.11.0,以支持 GraalVM for JDK 24/25) -->
+        <graalvm.buildtools.version>1.1.21</graalvm.buildtools.version>
     </properties>
 
     <dependencies>
@@ -98,6 +100,15 @@
             <groupId>org.freemarker</groupId>
             <artifactId>freemarker</artifactId>
             <version>2.3.35</version>
+        </dependency>
+
+        <!--
+          solon-aot：提供 RuntimeNativeRegistrar 接口，用于在 native-image 构建期注册元信息。
+          必须是编译期依赖 —— AOT 处理器与 native-image 都要在运行期 classpath 上找到它。
+        -->
+        <dependency>
+            <groupId>org.noear</groupId>
+            <artifactId>solon-aot</artifactId>
         </dependency>
     </dependencies>
 
@@ -218,6 +229,32 @@
                     <groupId>org.apache.maven.plugins</groupId>
                     <artifactId>maven-surefire-plugin</artifactId>
                     <version>3.7.0</version>
+                </plugin>
+                <!--
+                  native-image 构建配置。由 solon-parent 的 native profile 激活:
+                    mvn native:compile -P native
+                  native:compile 会 fork package 生命周期,依次执行
+                    add-reachability-metadata(GraalVM 官方可达性元数据) -> process-aot(solon-aot 采集) -> native:compile
+                -->
+                <plugin>
+                    <groupId>org.graalvm.buildtools</groupId>
+                    <artifactId>native-maven-plugin</artifactId>
+                    <configuration>
+                        <imageName>dbops</imageName>
+                        <mainClass>com.dyrnq.dbops.Main</mainClass>
+                        <!-- 拉取 GraalVM 官方可达性元数据(mysql/pg/hikari/picocli/freemarker 等) -->
+                        <metadataRepository>
+                            <enabled>true</enabled>
+                        </metadataRepository>
+                        <buildArgs>
+                            <!--
+                              PBKDF2(SecretKeyFactory) / MD5(MessageDigest) 属于 JCE 安全服务,
+                              native-image 默认不包含,必须显式开启
+                            -->
+                            <buildArg>--enable-all-security-services</buildArg>
+                            <buildArg>-H:+ReportExceptionStackTraces</buildArg>
+                        </buildArgs>
+                    </configuration>
                 </plugin>
             </plugins>
         </pluginManagement>

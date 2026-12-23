@@ -4,9 +4,12 @@ import cn.hutool.core.io.FileUtil;
 import cn.hutool.core.io.IoUtil;
 import cn.hutool.core.util.ObjUtil;
 import cn.hutool.core.util.StrUtil;
+import freemarker.cache.FileTemplateLoader;
+import freemarker.cache.TemplateLoader;
 import freemarker.template.Configuration;
 import freemarker.template.Template;
 import java.io.*;
+import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.DatabaseMetaData;
 import java.sql.ResultSet;
@@ -34,6 +37,7 @@ public class WoodGen extends CommonOptions implements Callable<Integer> {
     private static final Pattern LOWER_CASE = Pattern.compile("[a-z]");
     private static final String DEFAULT_DOMAIN_SUBPACKAGE_NAME = "model";
     private static final String DEFAULT_MAPPER_SUBPACKAGE_NAME = "dso";
+    private static final String DEFAULT_TEMPLATE_DIR = "src/main/resources/templates";
 
     @CommandLine.Option(
             names = {"--package-name", "-p"},
@@ -54,7 +58,7 @@ public class WoodGen extends CommonOptions implements Callable<Integer> {
     @CommandLine.Option(
             names = {"--template-dir", "-T"},
             description = "templateDir",
-            defaultValue = "src/main/resources/templates")
+            defaultValue = DEFAULT_TEMPLATE_DIR)
     String templateDir;
 
     @CommandLine.Option(
@@ -194,6 +198,53 @@ public class WoodGen extends CommonOptions implements Callable<Integer> {
         return sqlUtils.sql(sql).queryValue();
     }
 
+    /**
+     * 构造模板加载器。
+     *
+     * <p>优先使用外部模板目录；native-image 镜像里没有该目录（模板已内嵌进镜像）时回退到 classpath。
+     */
+    private static TemplateLoader buildTemplateLoader(String templateDir) throws IOException {
+        File dir = new File(templateDir);
+        if (dir.isDirectory()) {
+            return new FileTemplateLoader(dir);
+        }
+        if (DEFAULT_TEMPLATE_DIR.equals(templateDir)) {
+            return new ClasspathTemplateLoader();
+        }
+        // 显式指定了模板目录却不存在，保持原有行为：交给 getTemplate 抛出“找不到模板”
+        return new FileTemplateLoader(dir);
+    }
+
+    /** 从 classpath 读取模板，对应 native-image 镜像内嵌的 {@code templates/} 目录 */
+    private static class ClasspathTemplateLoader implements TemplateLoader {
+        private static final String PREFIX = "templates/";
+
+        @Override
+        public Object findTemplateSource(String name) {
+            String path = PREFIX + name;
+            return WoodGen.class.getClassLoader().getResource(path) != null ? path : null;
+        }
+
+        @Override
+        public long getLastModified(Object templateSource) {
+            return -1;
+        }
+
+        @Override
+        public Reader getReader(Object templateSource, String encoding) throws IOException {
+            InputStream in = WoodGen.class.getClassLoader().getResourceAsStream((String) templateSource);
+            if (in == null) {
+                throw new FileNotFoundException((String) templateSource);
+            }
+            return new InputStreamReader(in, StandardCharsets.UTF_8);
+        }
+
+        @Override
+        public void closeTemplateSource(Object templateSource) {
+            // 不持有需要释放的资源
+        }
+    }
+
     @Override
     public Integer call() throws Exception {
 
@@ -201,7 +252,7 @@ public class WoodGen extends CommonOptions implements Callable<Integer> {
                 StrUtil.endWith(distDir, File.separator) ? distDir.substring(0, distDir.length() - 1) : distDir;
 
         Configuration cfg = new Configuration(Configuration.VERSION_2_3_31);
-        cfg.setDirectoryForTemplateLoading(new File(templateDir));
+        cfg.setTemplateLoader(buildTemplateLoader(templateDir));
         Template modelTpl = cfg.getTemplate("ModelClass.tpl");
         Template mapperTpl = cfg.getTemplate("MapperClass.tpl");
 
