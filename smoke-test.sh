@@ -51,6 +51,20 @@ BACKUP_FILE=""
 FAILED=0
 STEP_FAILED=0
 
+# jar 用 java -jar 跑,native 可执行文件直接跑
+IS_JAR=false
+case "${BIN}" in
+  *.jar) IS_JAR=true ;;
+esac
+
+run_dbops() {
+  if [ "${IS_JAR}" = "true" ]; then
+    java -Duser.home="${APP_HOME}" -jar "${BIN}" "$@"
+  else
+    "${BIN}" "$@"
+  fi
+}
+
 step() {
   STEP_FAILED=0
   printf '\n=== %s ===\n' "$*"
@@ -80,7 +94,7 @@ MISSING_METADATA_RE="ClassNotFoundException|NoClassDefFoundError|NoSuchMethodExc
 
 # ---------------------------------------------------------------- 阶段 0
 step "sanity"
-if "${BIN}" --help >/dev/null 2>&1; then
+if run_dbops --help >/dev/null 2>&1; then
   ok "binary is executable and starts up"
 else
   fail "binary cannot even print --help"
@@ -90,7 +104,7 @@ fi
 
 # ---------------------------------------------------------------- 阶段 1
 step "version"
-ver="$("${BIN}" version | tr -d '[:space:]')"
+ver="$(run_dbops version | tr -d '[:space:]')"
 if [ -n "${EXPECT_VERSION}" ] && [ "${ver}" != "${EXPECT_VERSION}" ]; then
   fail "version mismatch: got=${ver} want=${EXPECT_VERSION}"
 else
@@ -99,7 +113,7 @@ fi
 
 step "help of every subcommand"
 for c in db tables exec variables info process bcrypt schema-diff schema-to-doris version; do
-  if ! "${BIN}" "${c}" --help >/dev/null 2>&1; then
+  if ! run_dbops "${c}" --help >/dev/null 2>&1; then
     fail "\`${c} --help\` failed"
   fi
 done
@@ -169,8 +183,8 @@ expect_reflection_ok() {
 }
 
 # db / exec 会去连库
-expect_reflection_ok "db" "${BIN}" db
-expect_reflection_ok "exec" "${BIN}" exec -s "select 1"
+expect_reflection_ok "db" run_dbops db
+expect_reflection_ok "exec" run_dbops exec -s "select 1"
 
 # ---------------------------------------------------------------- 收尾
 printf '\n'

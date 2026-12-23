@@ -46,6 +46,8 @@ SCHEMA_B="${SCHEMA_B:-dbops_e2e_b}"
 TABLE_A="t_user"
 TABLE_A2="t_role"
 TABLE_B="t_item"
+PG_SCHEMA="public"
+PG_TABLE="pg_e2e_t"
 
 FAILED=0
 
@@ -54,6 +56,13 @@ ok() { printf '  [ok]   %s\n' "$*"; }
 fail() {
   printf '  [FAIL] %s\n' "$*"
   FAILED=1
+}
+
+# E2E_VERBOSE=1 时把每条命令的原始输出打出来，方便排查
+dump() {
+  if [ "${E2E_VERBOSE:-0}" = "1" ]; then
+    printf -- '--- %s ---\n%s\n' "$1" "$2"
+  fi
 }
 
 # --------------------------------------------------------------------------
@@ -120,8 +129,35 @@ assert() {
     echo "${out}" | tail -10
     return
   fi
+  dump "${label}" "${out}"
   if [ -n "${expect}" ] && ! echo "${out}" | grep -qE "${expect}"; then
     fail "${label}: 输出里找不到 /${expect}/"
+    echo "${out}" | tail -10
+    return
+  fi
+  ok "${label}"
+}
+
+# assert_fails <标签> <输出里必须匹配的正则> <命令...>
+# 命令应当失败(非 0 退出码),并且错误提示里能匹配到给定的正则
+assert_fails() {
+  local label="$1"
+  shift
+  local expect="$1"
+  shift
+  local out rc
+  if out="$(run_dbops "$@" 2>&1)"; then
+    rc=0
+  else
+    rc=$?
+  fi
+  if [ "${rc}" -eq 0 ]; then
+    fail "${label}: 命令本该失败,却返回了 0"
+    echo "${out}" | tail -10
+    return
+  fi
+  if [ -n "${expect}" ] && ! echo "${out}" | grep -qE "${expect}"; then
+    fail "${label}: 报错信息里找不到 /${expect}/"
     echo "${out}" | tail -10
     return
   fi
@@ -171,7 +207,7 @@ USE ${SCHEMA_B};
 CREATE TABLE IF NOT EXISTS ${TABLE_B}(id BIGINT PRIMARY KEY AUTO_INCREMENT, sku VARCHAR(32) NOT NULL) COMMENT='item table';
 " >/dev/null
 docker exec "${PG_CONTAINER}" psql -U postgres -c \
-  "CREATE TABLE IF NOT EXISTS pg_e2e_t(id INT PRIMARY KEY, note TEXT);" >/dev/null
+  "CREATE TABLE IF NOT EXISTS ${PG_TABLE}(id INT PRIMARY KEY, note TEXT);" >/dev/null
 ok "schema ${SCHEMA_A}/${SCHEMA_B} 和表已就位"
 
 step "生成 config.yaml"
@@ -231,6 +267,7 @@ assert "db 能列出 ${SCHEMA_A}" "\"SCHEMA_NAME\"[[:space:]]*:[[:space:]]*\"${S
 step "tables —— 列出当前库的表"
 assert "tables 能列出 ${TABLE_A}" "\"TABLE_NAME\"[[:space:]]*:[[:space:]]*\"${TABLE_A}\"" tables
 assert "tables 能列出 ${TABLE_A2}" "\"TABLE_NAME\"[[:space:]]*:[[:space:]]*\"${TABLE_A2}\"" tables
+assert "tables 支持 PostgreSQL 数据源" "\"table_name\"[[:space:]]*:[[:space:]]*\"${PG_TABLE}\"" tables --ds pg
 
 step "exec —— 执行 SQL"
 assert "exec 返回 select 1 的结果" '^\{"1":1\}$' exec -s "select 1"
@@ -239,14 +276,18 @@ assert "exec 支持 PostgreSQL 数据源" '^\{"n":1\}$' exec --ds pg -s "select 
 
 step "variables —— 服务器变量"
 assert "variables 返回了 version 变量" '"version"[[:space:]]*:' variables
+assert "variables 支持 PostgreSQL 数据源" '"server_version"[[:space:]]*:' variables --ds pg
 
 step "info —— 服务器概要信息"
 assert "info 返回了 java_version" '"java_version"[[:space:]]*:' info
 assert "info 返回了数据库版本" '"version"[[:space:]]*:' info
 assert "info 返回了当前库" "\"database\"[[:space:]]*:[[:space:]]*\"${SCHEMA_A}\"" info
+assert "info 支持 PostgreSQL 数据源" '"version"[[:space:]]*:' info --ds pg
+assert "info 在 PostgreSQL 上返回了当前库" '"database"[[:space:]]*:[[:space:]]*"postgres"' info --ds pg
 
 step "process —— 连接列表"
 assert "process 返回了进程列表" '"Id"[[:space:]]*:' process
+assert "process 支持 PostgreSQL 数据源" '"Id"[[:space:]]*:' process --ds pg
 
 step "bcrypt —— 密码加密"
 assert "bcrypt 输出 \$2a\$ 哈希" '^\$2a\$[0-9]{2}\$[./A-Za-z0-9]{53}$' bcrypt -p "e2e-secret"
@@ -262,6 +303,12 @@ assert "schema-to-doris 能生成 OLAP 表" "ENGINE=OLAP" \
   schema-to-doris -S default --source "${SCHEMA_A}" -t olap
 assert "schema-to-doris 能生成 JDBC CATALOG" "CREATE CATALOG" \
   schema-to-doris -S default --source "${SCHEMA_A}" -t jdbc_catalog
+
+step "PostgreSQL 上没有等价实现的命令 —— 给出明确提示"
+assert_fails "schema-diff 在 PostgreSQL 上明确提示只支持 MySQL" \
+  'schema-diff 目前只支持 MySQL' schema-diff -S pg -T pg
+assert_fails "schema-to-doris 在 PostgreSQL 上明确提示只支持 MySQL" \
+  'schema-to-doris 目前只支持 MySQL' schema-to-doris -S pg
 
 # --------------------------------------------------------------------------
 printf '\n'

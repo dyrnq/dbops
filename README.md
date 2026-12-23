@@ -16,6 +16,40 @@ solon:
       password: 123456
 EOF
 ```
+
+## database support
+
+MySQL 和 PostgreSQL 都能用。方言差异收在 `com.dyrnq.dbops.dialect` 里，
+按数据源实际的数据库类型自动选实现：
+
+| 子命令 | MySQL | PostgreSQL | 说明 |
+| --- | --- | --- | --- |
+| `exec` | ✅ | ✅ | 透传 SQL |
+| `db` | ✅ | ✅ | `information_schema.SCHEMATA` |
+| `tables` | ✅ | ✅ | PG 用 `information_schema.tables` + `current_schema()` |
+| `variables` | ✅ | ✅ | PG 用 `pg_settings` |
+| `info` | ✅ | ✅ | PG 用 `version()` / `current_database()` / `SHOW TIME ZONE` 等 |
+| `process` | ✅ | ✅ | PG 用 `pg_stat_activity`，列名对齐 `SHOW PROCESSLIST` |
+| `bcrypt` | ✅ | ✅ | 与数据库无关 |
+| `version` | ✅ | ✅ | 与数据库无关 |
+| `schema-diff` | ✅ | ❌ | 依赖 `SHOW CREATE TABLE`，PG 没有等价实现 |
+| `schema-to-doris` | ✅ | ❌ | 同上 |
+
+PG 上跑 `schema-diff` / `schema-to-doris` 会明确报“只支持 MySQL”，而不是抛一堆看不懂的 SQL 错误。
+
+配置 PostgreSQL 数据源：
+
+```yaml
+solon:
+  dataSources:
+    pg:
+      class: com.zaxxer.hikari.HikariDataSource
+      jdbcUrl: jdbc:postgresql://127.0.0.1:5432/postgres
+      driverClassName: org.postgresql.Driver
+      username: postgres
+      password: 123456
+```
+
 ## usage showcase
 
 ### exec
@@ -75,11 +109,13 @@ JDBC driver, both of which are loaded by `Class.forName` at runtime -- is regist
 ```bash
 ./smoke-test.sh target/dbops       # no database needed: the binary starts and the reflection
                                    # metadata is complete
+./smoke-test.sh target/dbops.jar   # the same checks against the jar
 ./e2e-test.sh target/dbops.jar     # spins up real MySQL/PostgreSQL containers and walks
                                    # through every subcommand
 ```
 
 `e2e-test.sh` starts the database containers, creates the fixtures and writes `~/.dbops/config.yaml`
 on its own; it puts your original config back and removes the containers when it is done.
+`E2E_VERBOSE=1` additionally prints the raw output of every command it runs.
 
 The `E2E` workflow runs both the jar and the native image through `e2e-test.sh` on every push.

@@ -43,7 +43,8 @@ jobs:
 
       - name: Get version
         id: ver
-        run: echo "ver=$(mvn help:evaluate -Dexpression=project.version -q -DforceStdout --file pom.xml)" >> "$GITHUB_OUTPUT"
+        # version 子命令打印的是 Constants.VERSION,带 v 前缀
+        run: echo "ver=v$(mvn help:evaluate -Dexpression=project.version -q -DforceStdout --file pom.xml)" >> "$GITHUB_OUTPUT"
 
       - name: Build jar
         run: ./build.sh
@@ -74,7 +75,8 @@ jobs:
 
       - name: Get version
         id: ver
-        run: echo "ver=$(mvn help:evaluate -Dexpression=project.version -q -DforceStdout --file pom.xml)" >> "$GITHUB_OUTPUT"
+        # version 子命令打印的是 Constants.VERSION,带 v 前缀
+        run: echo "ver=v$(mvn help:evaluate -Dexpression=project.version -q -DforceStdout --file pom.xml)" >> "$GITHUB_OUTPUT"
 
       # native:compile 会 fork package 生命周期，依次执行
       #   add-reachability-metadata(GraalVM 官方元数据)

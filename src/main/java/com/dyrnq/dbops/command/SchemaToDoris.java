@@ -1,6 +1,8 @@
 package com.dyrnq.dbops.command;
 
 import cn.hutool.db.dialect.DriverUtil;
+import com.dyrnq.dbops.dialect.Dialect;
+import com.dyrnq.dbops.dialect.Dialects;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import com.zaxxer.hikari.HikariDataSource;
@@ -130,6 +132,15 @@ public class SchemaToDoris implements Callable<Integer> {
     public Integer call() throws Exception {
         try {
             SqlUtils sourceSqlUtils = SqlUtils.ofName(sourceDatasource);
+
+            // 转换逻辑是照着 MySQL 的 SHOW CREATE TABLE 写的,
+            // PostgreSQL 没有等价实现,这里直接说明,而不是抛一堆看不懂的 SQL 错误
+            Dialect sourceDialect = Dialects.of(sourceSqlUtils);
+            if (!sourceDialect.supportsSchemaDdl()) {
+                System.err.println("schema-to-doris 目前只支持 MySQL,源数据源 " + sourceDatasource + " 是 " + sourceDialect.name()
+                        + ";PostgreSQL 没有 SHOW CREATE TABLE 的等价实现。");
+                return 1;
+            }
 
             // If sourceSchema is empty, get the default schema from the datasource
             String sourceSchema = this.sourceSchema;

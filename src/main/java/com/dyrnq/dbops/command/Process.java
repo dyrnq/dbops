@@ -1,7 +1,7 @@
 package com.dyrnq.dbops.command;
 
 import cn.hutool.json.JSONUtil;
-import java.util.Map;
+import com.dyrnq.dbops.dialect.Dialects;
 import java.util.concurrent.Callable;
 import org.noear.solon.data.sql.SqlUtils;
 import picocli.CommandLine;
@@ -18,12 +18,8 @@ public class Process extends CommonOptions implements Callable<Integer> {
 
     @Override
     public Integer call() throws Exception {
-        String sql = "SHOW PROCESSLIST;";
-        if (full) {
-            sql = "SHOW FULL PROCESSLIST;";
-        }
         SqlUtils sqlUtils = SqlUtils.ofName(ds);
-        System.out.println(JSONUtil.toJsonPrettyStr(sqlUtils.sql(sql).queryRowList(Map.class)));
+        System.out.println(JSONUtil.toJsonPrettyStr(Dialects.of(sqlUtils).processes(sqlUtils, full)));
         return 0;
     }
 }

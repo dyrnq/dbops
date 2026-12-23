@@ -1,5 +1,7 @@
 package com.dyrnq.dbops.command;
 
+import com.dyrnq.dbops.dialect.Dialect;
+import com.dyrnq.dbops.dialect.Dialects;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import java.util.*;
@@ -67,6 +69,17 @@ public class SchemaDiff implements Callable<Integer> {
         try {
             SqlUtils sourceSqlUtils = SqlUtils.ofName(sourceDatasource);
             SqlUtils targetSqlUtils = SqlUtils.ofName(targetDatasource);
+
+            // schema-diff 依赖 SHOW CREATE TABLE / information_schema 的 MySQL 列定义,
+            // PostgreSQL 没有等价实现,这里直接说明,而不是抛一堆看不懂的 SQL 错误
+            Dialect sourceDialect = Dialects.of(sourceSqlUtils);
+            Dialect targetDialect = Dialects.of(targetSqlUtils);
+            if (!sourceDialect.supportsSchemaDdl() || !targetDialect.supportsSchemaDdl()) {
+                System.err.println("schema-diff 目前只支持 MySQL,源数据源 " + sourceDatasource + " 是 " + sourceDialect.name()
+                        + ",目标数据源 " + targetDatasource + " 是 " + targetDialect.name()
+                        + ";PostgreSQL 没有 SHOW CREATE TABLE 的等价实现。");
+                return 1;
+            }
 
             // If sourceSchema or targetSchema is empty, get the default schema from the datasource
             String sourceSchema = this.sourceSchema;
