@@ -59,10 +59,13 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Set up GraalVM Community 21
+      # GraalVM 25 才有 reachability-metadata schema(官方元数据仓库用的是 v1.2.0),
+      # 用 21 会直接报 "provides a reachability-metadata schema, but your GraalVM
+      # installation does not"。25.0 = GraalVM Community 25.0.2
+      - name: Set up GraalVM Community 25
         uses: graalvm/setup-graalvm@v1
         with:
-          java-version: '21'
+          version: '25.0'
           distribution: 'graalvm-community'
           github-token: ${{ secrets.GITHUB_TOKEN }}
 

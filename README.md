@@ -94,7 +94,9 @@ java -jar target/dbops.jar schema-to-doris --source-schema example --target-sche
 
 ### native image
 
-Requires GraalVM (JDK 21+):
+Requires GraalVM (JDK 25+). GraalVM only ships the reachability-metadata schema from 25 on, and
+the official metadata repository the build pulls in uses schema v1.2.0 -- with an older GraalVM the
+build stops with "provides a reachability-metadata schema, but your GraalVM installation does not".
 
 ```bash
 mvn -P native clean native:compile    # -> target/dbops (target/dbops.exe on Windows)
