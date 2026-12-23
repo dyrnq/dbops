@@ -10,6 +10,11 @@
 #   - Windows：runner 上的 Docker 是 Windows 容器，起不了 mysql/postgres，
 #     只能跑不连库的冒烟测试（smoke-test.sh）
 #
+# macOS 这条腿有个绕不开的坑：GitHub 的 macOS arm64 runner 供给紧张，拿不到 runner
+# 的任务会在 15 分钟后以 "not acquired by Runner of type hosted" 失败——那是平台容量
+# 问题，跟代码无关。所以 macOS 在 push 时失败不卡住整个 workflow；定时跑（cron）时
+# 它必须通过，避免 macOS 上的真问题一直没人管。
+#
 # 用例在 e2e-test.sh 里，脚本自己拉数据库容器、造数据、生成配置，跑完收拾干净。
 
 name: E2E
@@ -19,6 +24,9 @@ on:
     branches: [ "**" ]
   pull_request:
     branches: [ "main" ]
+  schedule:
+    # 每天一次；此时 macOS 那条腿必须通过
+    - cron: '17 3 * * *'
   workflow_dispatch:
 
 permissions:
@@ -62,6 +70,10 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
 
+    # macOS 在 push 时失败不卡住 workflow(多半是拿不到 runner,不是代码问题);
+    # 定时跑(cron)时它必须通过
+    continue-on-error: ${{ matrix.optional && github.event_name != 'schedule' }}
+
     strategy:
       fail-fast: false
       matrix:
@@ -71,6 +83,7 @@ jobs:
             plat: linux-x64
             bin: target/dbops
             db: true
+            optional: false
           # macOS:runner 上的 Docker 跑的是 Linux 容器,整套 e2e 也能跑
           # 用 macos-15 而不是 macos-latest: GraalVM 25 起不再提供 macos-x64 的安装包
           # (Intel Mac 只能走付费的 macos-*-large runner),所以 macOS 只能是 arm64;
@@ -79,12 +92,14 @@ jobs:
             plat: darwin-arm64
             bin: target/dbops
             db: true
+            optional: true
           # Windows:runner 上的 Docker 是 Windows 容器,起不了 mysql/postgres,
           #          只能跑不连库的那部分(冒烟测试)
           - os: windows-latest
             plat: windows-x64
             bin: target/dbops.exe
             db: false
+            optional: false
 
     steps:
       - uses: actions/checkout@v7

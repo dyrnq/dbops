@@ -124,4 +124,16 @@ The reflection that solon-aot cannot infer on its own is registered by hand in
 on its own; it puts your original config back and removes the containers when it is done.
 `E2E_VERBOSE=1` additionally prints the raw output of every command it runs.
 
-The `E2E` workflow runs both the jar and the native image through `e2e-test.sh` on every push.
+The `E2E` workflow runs the jar and the native image on every push. The native image is built
+per platform, since `native-image` cannot cross-compile:
+
+| platform | native binary | test |
+| --- | --- | --- |
+| Linux x64 | `target/dbops` | `e2e-test.sh` (MySQL + PostgreSQL containers) |
+| macOS arm64 | `target/dbops` | `e2e-test.sh` (MySQL + PostgreSQL containers) |
+| Windows x64 | `target/dbops.exe` | `smoke-test.sh` only -- the Docker on a Windows runner runs Windows containers, so there are no MySQL/PostgreSQL images to start |
+
+GitHub hands out macOS arm64 runners unevenly, and a job that never gets one fails after 15
+minutes with "not acquired by Runner of type hosted" -- that is a platform capacity problem,
+not a code problem. The macOS leg therefore does not fail a push; the nightly scheduled run
+requires it to pass.
