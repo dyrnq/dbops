@@ -162,33 +162,10 @@ jobs:
             cp target/dbops "dbops-${{ matrix.plat }}-${{ needs.prep.outputs.version }}"
           fi
 
-      # 只有 Linux 这一档拉一个真的 MySQL 容器，跑完整端到端。
-      # 顺带把连接串写进环境变量，冒烟脚本看到它就多跑一轮真实库的测试。
-      - name: Start MySQL
-        if: matrix.plat == 'linux-x64'
-        shell: bash
-        run: |
-          docker run -d --name dbops-mysql \
-            -e MYSQL_ROOT_PASSWORD=root -e MYSQL_DATABASE=smoke \
-            -p 3306:3306 mysql:8.4
-          for i in $(seq 1 60); do
-            if docker exec dbops-mysql mysqladmin ping -h 127.0.0.1 -uroot -proot --silent >/dev/null 2>&1; then
-              echo "mysql is ready"
-              break
-            fi
-            sleep 2
-          done
-          docker exec dbops-mysql mysql -h 127.0.0.1 -uroot -proot -e \
-            "CREATE TABLE IF NOT EXISTS smoke.t_user(id BIGINT PRIMARY KEY, name VARCHAR(32)); INSERT INTO smoke.t_user VALUES (1,'a');"
-
-          echo "DBOPS_JDBC_URL=jdbc:mysql://127.0.0.1:3306/smoke?characterEncoding=utf-8&useSSL=false&allowPublicKeyRetrieval=true" >> "$GITHUB_ENV"
-          echo "DBOPS_DB_USER=root" >> "$GITHUB_ENV"
-          echo "DBOPS_DB_PASSWORD=root" >> "$GITHUB_ENV"
-
       # 在**构建 native 镜像的这台机器**上直接跑这个可执行文件，
       # 所以验的就是最终产物本身，而不是"JVM 里能跑"。
       # 覆盖：版本号、全部子命令的 help、配置驱动的反射(数据源类 / JDBC 驱动)、
-      #       classpath 资源(app.yml / templates/*.tpl)，Linux 档还连真实库跑一遍。
+      #       classpath 资源(app.yml / templates/*.tpl)。不需要数据库，任何平台都能跑。
       - name: Smoke test on ${{ matrix.plat }}
         shell: bash
         env:
@@ -200,6 +177,14 @@ jobs:
             BIN="./target/dbops"
           fi
           ./smoke-test.sh "${BIN}" "${EXPECT_VERSION}"
+
+      # 只有 Linux 这一档能拉数据库容器，对着真实库把每个子命令都跑一遍
+      - name: E2E test on ${{ matrix.plat }}
+        if: matrix.plat == 'linux-x64'
+        shell: bash
+        env:
+          EXPECT_VERSION: ${{ startsWith(github.ref, 'refs/tags/') && needs.prep.outputs.version || '' }}
+        run: ./e2e-test.sh ./target/dbops "${EXPECT_VERSION}"
 
       - name: Upload artifact
         uses: actions/upload-artifact@v7

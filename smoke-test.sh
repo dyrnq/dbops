@@ -18,12 +18,12 @@
 # 用法:
 #   ./smoke-test.sh <可执行文件> [期望版本号]
 #
+# 不需要数据库，所以任何平台都能跑。
+# 要逐个子命令对着真实库做端到端验证，用 e2e-test.sh。
+#
 # 环境变量:
 #   DBOPS_HOME         覆盖"用户主目录"，决定 config.yaml 落在哪
 #                      （应用读的是 <user.home>/.dbops/config.yaml）
-#   DBOPS_JDBC_URL     给了就跑第二阶段：连真实数据库跑一遍端到端
-#   DBOPS_DB_USER      第二阶段的数据库账号（默认 root）
-#   DBOPS_DB_PASSWORD  第二阶段的数据库密码（默认 root）
 #
 set -Eeo pipefail
 
@@ -175,66 +175,6 @@ expect_reflection_ok "exec" "${BIN}" exec -s "select 1"
 # wood 先加载 freemarker 模板(在连库之前)，再连库。
 # 所以这里能同时验证 templates/*.tpl 进了镜像
 expect_reflection_ok "wood" "${BIN}" wood -D "${WORK_DIR}/wood"
-
-# ---------------------------------------------------------------- 阶段 3
-if [ -z "${DBOPS_JDBC_URL}" ]; then
-  step "end-to-end against a real database"
-  echo "  [skip] DBOPS_JDBC_URL not set"
-else
-  step "end-to-end against a real database"
-
-  DB_USER="${DBOPS_DB_USER:-root}"
-  DB_PASSWORD="${DBOPS_DB_PASSWORD:-root}"
-
-  cat > "${CONFIG_FILE}" <<YAML
-solon:
-  logging:
-    appender:
-      console:
-        enable: true
-        level: ERROR
-  dataSources:
-    default:
-      class: com.zaxxer.hikari.HikariDataSource
-      jdbcUrl: ${DBOPS_JDBC_URL}
-      driverClassName: com.mysql.cj.jdbc.Driver
-      username: ${DB_USER}
-      password: ${DB_PASSWORD}
-YAML
-
-  if out="$("${BIN}" exec -s "select 1" 2>&1)"; then
-    ok "exec: ${out}"
-  else
-    fail "exec failed against the real database:"
-    echo "${out}" | tail -15
-  fi
-
-  if out="$("${BIN}" db 2>&1)"; then
-    ok "db returned ${#out} bytes of schema list"
-  else
-    fail "db failed against the real database:"
-    echo "${out}" | tail -15
-  fi
-
-  if out="$("${BIN}" tables 2>&1)"; then
-    ok "tables returned ${#out} bytes of table list"
-  else
-    fail "tables failed against the real database:"
-    echo "${out}" | tail -15
-  fi
-
-  # wood 要用真实表结构生成代码，顺带验证 freemarker 模板在镜像里能用
-  if out="$("${BIN}" wood -D "${WORK_DIR}/wood" 2>&1)"; then
-    if find "${WORK_DIR}/wood" -name '*.java' -print -quit | grep -q .; then
-      ok "wood generated java sources from the embedded templates"
-    else
-      fail "wood succeeded but generated no .java file"
-    fi
-  else
-    fail "wood failed against the real database:"
-    echo "${out}" | tail -15
-  fi
-fi
 
 # ---------------------------------------------------------------- 收尾
 printf '\n'

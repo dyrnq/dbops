@@ -1,0 +1,286 @@
+#!/usr/bin/env bash
+#
+# 端到端测试：对着真实的 MySQL / PostgreSQL，把每个子命令都跑一遍并校验输出。
+#
+# 脚本自己负责准备环境，跑完再收拾干净，不依赖 CI 里额外写步骤：
+#   1. 拉起 MySQL / PostgreSQL 容器
+#   2. 建测试用的 schema 和表
+#   3. 生成 <user.home>/.dbops/config.yaml（测完原样还回去）
+#   4. 逐个子命令跑一遍并断言
+#   5. 拆容器
+#
+# 用法:
+#   ./e2e-test.sh <可执行文件或 jar> [期望版本号]
+#
+# 环境变量:
+#   MYSQL_IMAGE / PG_IMAGE     容器镜像，默认 mysql:8.4 / postgres:16-alpine
+#   MYSQL_PORT / PG_PORT       映射到宿主机的端口，默认 13399 / 15432
+#   E2E_KEEP_CONTAINERS=1      测完不拆容器，方便手工排查
+#
+set -Eeo pipefail
+
+BIN="${1:-}"
+EXPECT_VERSION="${2:-}"
+
+if [ -z "${BIN}" ]; then
+  echo "usage: $0 <binary|jar> [expected-version]" >&2
+  exit 2
+fi
+if [ ! -e "${BIN}" ]; then
+  echo "binary not found: ${BIN}" >&2
+  exit 2
+fi
+
+MYSQL_IMAGE="${MYSQL_IMAGE:-mysql:8.4}"
+PG_IMAGE="${PG_IMAGE:-postgres:16-alpine}"
+MYSQL_PORT="${MYSQL_PORT:-13399}"
+PG_PORT="${PG_PORT:-15432}"
+MYSQL_PASSWORD="${MYSQL_PASSWORD:-root}"
+PG_PASSWORD="${PG_PASSWORD:-root}"
+
+MYSQL_CONTAINER="dbops-e2e-mysql"
+PG_CONTAINER="dbops-e2e-pg"
+
+SCHEMA_A="${SCHEMA_A:-dbops_e2e_a}"
+SCHEMA_B="${SCHEMA_B:-dbops_e2e_b}"
+TABLE_A="t_user"
+TABLE_A2="t_role"
+TABLE_B="t_item"
+
+FAILED=0
+
+step() { printf '\n=== %s ===\n' "$*"; }
+ok() { printf '  [ok]   %s\n' "$*"; }
+fail() {
+  printf '  [FAIL] %s\n' "$*"
+  FAILED=1
+}
+
+# --------------------------------------------------------------------------
+# 准备
+# --------------------------------------------------------------------------
+APP_HOME="${HOME}"
+if command -v java >/dev/null 2>&1; then
+  detected="$(java -XshowSettings:properties -version 2>&1 | sed -n 's/^ *user\.home = //p' | head -1)"
+  if [ -n "${detected}" ]; then
+    APP_HOME="${detected}"
+  fi
+fi
+
+CONFIG_DIR="${APP_HOME}/.dbops"
+CONFIG_FILE="${CONFIG_DIR}/config.yaml"
+WORK_DIR="$(mktemp -d)"
+BACKUP_FILE=""
+
+cleanup() {
+  # 把原来的 config.yaml 还回去
+  if [ -n "${BACKUP_FILE}" ] && [ -f "${BACKUP_FILE}" ]; then
+    mkdir -p "${CONFIG_DIR}"
+    cp "${BACKUP_FILE}" "${CONFIG_FILE}"
+    rm -f "${BACKUP_FILE}"
+  elif [ -f "${CONFIG_FILE}" ]; then
+    rm -f "${CONFIG_FILE}"
+  fi
+  rm -rf "${WORK_DIR}"
+
+  if [ "${E2E_KEEP_CONTAINERS:-0}" != "1" ]; then
+    docker rm -f "${MYSQL_CONTAINER}" "${PG_CONTAINER}" >/dev/null 2>&1 || true
+  fi
+}
+trap cleanup EXIT
+
+# jar 用 java -jar 跑，native 可执行文件直接跑
+IS_JAR=false
+case "${BIN}" in
+  *.jar) IS_JAR=true ;;
+esac
+
+run_dbops() {
+  if [ "${IS_JAR}" = "true" ]; then
+    java -Duser.home="${APP_HOME}" -jar "${BIN}" "$@"
+  else
+    "${BIN}" "$@"
+  fi
+}
+
+# assert <标签> <输出里必须匹配的正则> <命令...>
+assert() {
+  local label="$1"
+  shift
+  local expect="$1"
+  shift
+  local out rc
+  if out="$(run_dbops "$@" 2>&1)"; then
+    rc=0
+  else
+    rc=$?
+  fi
+  if [ "${rc}" -ne 0 ]; then
+    fail "${label}: 命令失败(rc=${rc})"
+    echo "${out}" | tail -10
+    return
+  fi
+  if [ -n "${expect}" ] && ! echo "${out}" | grep -qE "${expect}"; then
+    fail "${label}: 输出里找不到 /${expect}/"
+    echo "${out}" | tail -10
+    return
+  fi
+  ok "${label}"
+}
+
+step "准备数据库容器"
+docker rm -f "${MYSQL_CONTAINER}" "${PG_CONTAINER}" >/dev/null 2>&1 || true
+docker run -d --name "${MYSQL_CONTAINER}" \
+  -e MYSQL_ROOT_PASSWORD="${MYSQL_PASSWORD}" -p "${MYSQL_PORT}:3306" "${MYSQL_IMAGE}" >/dev/null
+docker run -d --name "${PG_CONTAINER}" \
+  -e POSTGRES_PASSWORD="${PG_PASSWORD}" -p "${PG_PORT}:5432" "${PG_IMAGE}" >/dev/null
+
+echo "等待 MySQL / PostgreSQL 就绪..."
+mysql_ready=0
+pg_ready=0
+for i in $(seq 1 120); do
+  if [ "${mysql_ready}" -eq 0 ] &&
+    docker exec "${MYSQL_CONTAINER}" mysqladmin ping -h 127.0.0.1 -uroot -p"${MYSQL_PASSWORD}" --silent >/dev/null 2>&1; then
+    mysql_ready=1
+  fi
+  if [ "${pg_ready}" -eq 0 ] &&
+    docker exec "${PG_CONTAINER}" pg_isready -U postgres >/dev/null 2>&1; then
+    pg_ready=1
+  fi
+  if [ "${mysql_ready}" -eq 1 ] && [ "${pg_ready}" -eq 1 ]; then
+    echo "就绪，用了 ${i} 秒"
+    break
+  fi
+  sleep 2
+done
+if [ "${mysql_ready}" -ne 1 ] || [ "${pg_ready}" -ne 1 ]; then
+  echo "数据库容器没能在预期时间内就绪" >&2
+  docker logs "${MYSQL_CONTAINER}" 2>&1 | tail -20 >&2 || true
+  exit 1
+fi
+
+step "造测试数据"
+docker exec "${MYSQL_CONTAINER}" mysql -h 127.0.0.1 -uroot -p"${MYSQL_PASSWORD}" -e "
+CREATE DATABASE IF NOT EXISTS ${SCHEMA_A};
+CREATE DATABASE IF NOT EXISTS ${SCHEMA_B};
+USE ${SCHEMA_A};
+CREATE TABLE IF NOT EXISTS ${TABLE_A}(id BIGINT PRIMARY KEY AUTO_INCREMENT, name VARCHAR(32) NOT NULL, email VARCHAR(64), age INT, created_at DATETIME, remark TEXT) COMMENT='user table';
+CREATE TABLE IF NOT EXISTS ${TABLE_A2}(id BIGINT PRIMARY KEY AUTO_INCREMENT, role_name VARCHAR(32) NOT NULL) COMMENT='role table';
+INSERT INTO ${TABLE_A}(name, email, age) VALUES ('alice','alice@example.com',30);
+USE ${SCHEMA_B};
+CREATE TABLE IF NOT EXISTS ${TABLE_B}(id BIGINT PRIMARY KEY AUTO_INCREMENT, sku VARCHAR(32) NOT NULL) COMMENT='item table';
+" >/dev/null
+docker exec "${PG_CONTAINER}" psql -U postgres -c \
+  "CREATE TABLE IF NOT EXISTS pg_e2e_t(id INT PRIMARY KEY, note TEXT);" >/dev/null
+ok "schema ${SCHEMA_A}/${SCHEMA_B} 和表已就位"
+
+step "生成 config.yaml"
+mkdir -p "${CONFIG_DIR}"
+if [ -f "${CONFIG_FILE}" ]; then
+  BACKUP_FILE="$(mktemp)"
+  cp "${CONFIG_FILE}" "${BACKUP_FILE}"
+fi
+cat > "${CONFIG_FILE}" <<YAML
+solon:
+  logging:
+    appender:
+      console:
+        enable: true
+        level: ERROR
+  dataSources:
+    default:
+      class: com.zaxxer.hikari.HikariDataSource
+      jdbcUrl: jdbc:mysql://127.0.0.1:${MYSQL_PORT}/${SCHEMA_A}?characterEncoding=utf-8&useSSL=false&allowPublicKeyRetrieval=true
+      driverClassName: com.mysql.cj.jdbc.Driver
+      username: root
+      password: ${MYSQL_PASSWORD}
+    target:
+      class: com.zaxxer.hikari.HikariDataSource
+      jdbcUrl: jdbc:mysql://127.0.0.1:${MYSQL_PORT}/${SCHEMA_B}?characterEncoding=utf-8&useSSL=false&allowPublicKeyRetrieval=true
+      driverClassName: com.mysql.cj.jdbc.Driver
+      username: root
+      password: ${MYSQL_PASSWORD}
+    pg:
+      class: com.zaxxer.hikari.HikariDataSource
+      jdbcUrl: jdbc:postgresql://127.0.0.1:${PG_PORT}/postgres
+      driverClassName: org.postgresql.Driver
+      username: postgres
+      password: ${PG_PASSWORD}
+YAML
+ok "${CONFIG_FILE}"
+
+# --------------------------------------------------------------------------
+# 逐个子命令
+# --------------------------------------------------------------------------
+step "version"
+if out="$(run_dbops version 2>&1)"; then
+  ver="$(echo "${out}" | tr -d '[:space:]')"
+  if [ -n "${EXPECT_VERSION}" ] && [ "${ver}" != "${EXPECT_VERSION}" ]; then
+    fail "version 不一致: got=${ver} want=${EXPECT_VERSION}"
+  else
+    ok "version = ${ver}"
+  fi
+else
+  fail "version 命令失败"
+  echo "${out}" | tail -10
+fi
+
+step "db —— 列出所有 schema"
+assert "db 能列出 ${SCHEMA_A}" "\"SCHEMA_NAME\"[[:space:]]*:[[:space:]]*\"${SCHEMA_A}\"" db
+
+step "tables —— 列出当前库的表"
+assert "tables 能列出 ${TABLE_A}" "\"TABLE_NAME\"[[:space:]]*:[[:space:]]*\"${TABLE_A}\"" tables
+assert "tables 能列出 ${TABLE_A2}" "\"TABLE_NAME\"[[:space:]]*:[[:space:]]*\"${TABLE_A2}\"" tables
+
+step "exec —— 执行 SQL"
+assert "exec 返回 select 1 的结果" '^\{"1":1\}$' exec -s "select 1"
+assert "exec 能查到刚插入的数据" 'alice' exec -s "select name from ${TABLE_A}"
+assert "exec 支持 PostgreSQL 数据源" '^\{"n":1\}$' exec --ds pg -s "select 1 as n"
+
+step "variables —— 服务器变量"
+assert "variables 返回了 version 变量" '"version"[[:space:]]*:' variables
+
+step "info —— 服务器概要信息"
+assert "info 返回了 java_version" '"java_version"[[:space:]]*:' info
+assert "info 返回了数据库版本" '"version"[[:space:]]*:' info
+assert "info 返回了当前库" "\"database\"[[:space:]]*:[[:space:]]*\"${SCHEMA_A}\"" info
+
+step "process —— 连接列表"
+assert "process 返回了进程列表" '"Id"[[:space:]]*:' process
+
+step "bcrypt —— 密码加密"
+assert "bcrypt 输出 \$2a\$ 哈希" '^\$2a\$[0-9]{2}\$[./A-Za-z0-9]{53}$' bcrypt -p "e2e-secret"
+
+step "wood —— 生成实体代码"
+if out="$(run_dbops wood -D "${WORK_DIR}/wood" 2>&1)"; then
+  if find "${WORK_DIR}/wood" -name '*.java' -print -quit | grep -q .; then
+    ok "wood 生成了 java 源码: $(find "${WORK_DIR}/wood" -name '*.java' | wc -l | tr -d ' ') 个文件"
+  else
+    fail "wood 没生成任何 .java 文件"
+    echo "${out}" | tail -10
+  fi
+else
+  fail "wood 命令失败"
+  echo "${out}" | tail -10
+fi
+
+step "schema-diff —— 对比两个 schema"
+assert "schema-diff 能看出只在源库的表" "CREATE TABLE \`${TABLE_A}\`" \
+  schema-diff -S default -T target --source "${SCHEMA_A}" --target "${SCHEMA_B}"
+assert "schema-diff --drop 能看出只在目标库的表" "DROP TABLE \`${TABLE_B}\`" \
+  schema-diff -S default -T target --source "${SCHEMA_A}" --target "${SCHEMA_B}" --drop
+
+step "schema-to-doris —— 转成 Doris 建表语句"
+assert "schema-to-doris 能生成 OLAP 表" "ENGINE=OLAP" \
+  schema-to-doris -S default --source "${SCHEMA_A}" -t olap
+assert "schema-to-doris 能生成 JDBC CATALOG" "CREATE CATALOG" \
+  schema-to-doris -S default --source "${SCHEMA_A}" -t jdbc_catalog
+
+# --------------------------------------------------------------------------
+printf '\n'
+if [ "${FAILED}" -eq 0 ]; then
+  echo "e2e PASSED: ${BIN}"
+  exit 0
+fi
+echo "e2e FAILED: ${BIN}"
+exit 1

@@ -1,0 +1,90 @@
+# 端到端测试：每次 push / PR 都跑一遍，逐个子命令对着真实的 MySQL、PostgreSQL 验证
+#
+# 和 ci-release.yml 的分工：
+#   - ci-release.yml 只在打 tag 时跑，负责产出发布用的 jar + 各平台 native 可执行文件
+#   - 这里每次 push 都跑，负责尽早发现问题。native-image 的坑（JCE、反射、classpath
+#     资源）只有在镜像里跑才暴露得出来，所以除了 jar，native 镜像也跑同一套用例。
+#
+# 用例在 e2e-test.sh 里，脚本自己拉数据库容器、造数据、生成配置，跑完收拾干净。
+
+name: E2E
+
+on:
+  push:
+    branches: [ "**" ]
+  pull_request:
+    branches: [ "main" ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  e2e-jar:
+    name: e2e (jar)
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v6
+        with:
+          java-version: '21'
+          distribution: 'temurin'
+          problem-matcher: true
+
+      - name: Cache Maven packages
+        uses: actions/cache@v6
+        with:
+          path: ~/.m2
+          key: ${{ runner.os }}-m2-${{ hashFiles('**/pom.xml') }}
+          restore-keys: ${{ runner.os }}-m2
+
+      - name: Get version
+        id: ver
+        run: echo "ver=$(mvn help:evaluate -Dexpression=project.version -q -DforceStdout --file pom.xml)" >> "$GITHUB_OUTPUT"
+
+      - name: Build jar
+        run: ./build.sh
+
+      - name: E2E test
+        run: ./e2e-test.sh target/dbops.jar "${{ steps.ver.outputs.ver }}"
+
+  e2e-native:
+    name: e2e (native)
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up GraalVM Community 21
+        uses: graalvm/setup-graalvm@v1
+        with:
+          java-version: '21'
+          distribution: 'graalvm-community'
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Cache Maven packages
+        uses: actions/cache@v6
+        with:
+          path: ~/.m2
+          key: ${{ runner.os }}-m2-${{ hashFiles('**/pom.xml') }}
+          restore-keys: ${{ runner.os }}-m2
+
+      - name: Get version
+        id: ver
+        run: echo "ver=$(mvn help:evaluate -Dexpression=project.version -q -DforceStdout --file pom.xml)" >> "$GITHUB_OUTPUT"
+
+      # native:compile 会 fork package 生命周期，依次执行
+      #   add-reachability-metadata(GraalVM 官方元数据)
+      # -> process-aot(solon-aot 采集)
+      # -> native:compile
+      - name: Build native image
+        shell: bash
+        run: |
+          ./sync-version.sh
+          mvn -B clean native:compile -P native -Dmaven.test.skip=true --file pom.xml
+
+      - name: E2E test
+        run: ./e2e-test.sh target/dbops "${{ steps.ver.outputs.ver }}"

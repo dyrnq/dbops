@@ -48,3 +48,38 @@ java -jar target/dbops.jar schema-diff --source-schema example --target-schema t
 ```bash
 java -jar target/dbops.jar schema-to-doris --source-schema example --target-schema testdb --type olap
 ```
+
+## development
+
+### build
+
+```bash
+./build.sh            # jar; the version in pom.xml is synced into Constants.java first
+./sync-version.sh     # only sync the version
+```
+
+### native image
+
+Requires GraalVM (JDK 21+):
+
+```bash
+mvn -P native clean native:compile    # -> target/dbops (target/dbops.exe on Windows)
+```
+
+The reflection that solon-aot cannot infer on its own -- the datasource implementation class and the
+JDBC driver, both of which are loaded by `Class.forName` at runtime -- is registered by hand in
+`src/main/java/com/dyrnq/dbops/aot/DbopsRuntimeNativeRegistrar.java`.
+
+### test
+
+```bash
+./smoke-test.sh target/dbops       # no database needed: the binary starts, the reflection
+                                   # metadata is complete, and the templates/assets are embedded
+./e2e-test.sh target/dbops.jar     # spins up real MySQL/PostgreSQL containers and walks
+                                   # through every subcommand
+```
+
+`e2e-test.sh` starts the database containers, creates the fixtures and writes `~/.dbops/config.yaml`
+on its own; it puts your original config back and removes the containers when it is done.
+
+The `E2E` workflow runs both the jar and the native image through `e2e-test.sh` on every push.
