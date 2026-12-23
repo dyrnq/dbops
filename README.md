@@ -73,8 +73,8 @@ JDBC driver, both of which are loaded by `Class.forName` at runtime -- is regist
 ### test
 
 ```bash
-./smoke-test.sh target/dbops       # no database needed: the binary starts, the reflection
-                                   # metadata is complete, and the templates/assets are embedded
+./smoke-test.sh target/dbops       # no database needed: the binary starts and the reflection
+                                   # metadata is complete
 ./e2e-test.sh target/dbops.jar     # spins up real MySQL/PostgreSQL containers and walks
                                    # through every subcommand
 ```

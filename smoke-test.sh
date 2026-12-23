@@ -12,8 +12,8 @@
 #      反射加载的，静态分析看不到，必须靠 solon-aot 采集 + RuntimeNativeRegistrar
 #      手工登记。漏了就会在运行期炸 ClassNotFoundException / NoSuchMethodException。
 #
-#   2. classpath 资源缺失 —— app.yml(决定 appName，进而决定 config.yaml 的位置)
-#      和 templates/*.tpl(freemarker 模板)。漏了就会找不到配置/模板。
+#   2. classpath 资源缺失 —— app.yml(决定 appName，进而决定 config.yaml 的位置)。
+#      漏了就会找不到配置。
 #
 # 用法:
 #   ./smoke-test.sh <可执行文件> [期望版本号]
@@ -76,7 +76,7 @@ cleanup() {
 trap cleanup EXIT
 
 # native-image 缺元数据时的典型报错，出现任何一个都说明元数据没登记全
-MISSING_METADATA_RE="ClassNotFoundException|NoClassDefFoundError|NoSuchMethodException|MissingReflectionRegistrationError|UnsupportedFeatureError|Reflection registration failed|TemplateNotFoundException"
+MISSING_METADATA_RE="ClassNotFoundException|NoClassDefFoundError|NoSuchMethodException|MissingReflectionRegistrationError|UnsupportedFeatureError|Reflection registration failed"
 
 # ---------------------------------------------------------------- 阶段 0
 step "sanity"
@@ -98,13 +98,13 @@ else
 fi
 
 step "help of every subcommand"
-for c in db tables exec variables info process wood bcrypt schema-diff schema-to-doris version; do
+for c in db tables exec variables info process bcrypt schema-diff schema-to-doris version; do
   if ! "${BIN}" "${c}" --help >/dev/null 2>&1; then
     fail "\`${c} --help\` failed"
   fi
 done
 if [ "${STEP_FAILED}" -eq 0 ]; then
-  ok "top-level + 10 subcommands print help"
+  ok "top-level + 9 subcommands print help"
 fi
 
 # ---------------------------------------------------------------- 阶段 2
@@ -171,10 +171,6 @@ expect_reflection_ok() {
 # db / exec 会去连库
 expect_reflection_ok "db" "${BIN}" db
 expect_reflection_ok "exec" "${BIN}" exec -s "select 1"
-
-# wood 先加载 freemarker 模板(在连库之前)，再连库。
-# 所以这里能同时验证 templates/*.tpl 进了镜像
-expect_reflection_ok "wood" "${BIN}" wood -D "${WORK_DIR}/wood"
 
 # ---------------------------------------------------------------- 收尾
 printf '\n'

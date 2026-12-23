@@ -251,19 +251,6 @@ assert "process 返回了进程列表" '"Id"[[:space:]]*:' process
 step "bcrypt —— 密码加密"
 assert "bcrypt 输出 \$2a\$ 哈希" '^\$2a\$[0-9]{2}\$[./A-Za-z0-9]{53}$' bcrypt -p "e2e-secret"
 
-step "wood —— 生成实体代码"
-if out="$(run_dbops wood -D "${WORK_DIR}/wood" 2>&1)"; then
-  if find "${WORK_DIR}/wood" -name '*.java' -print -quit | grep -q .; then
-    ok "wood 生成了 java 源码: $(find "${WORK_DIR}/wood" -name '*.java' | wc -l | tr -d ' ') 个文件"
-  else
-    fail "wood 没生成任何 .java 文件"
-    echo "${out}" | tail -10
-  fi
-else
-  fail "wood 命令失败"
-  echo "${out}" | tail -10
-fi
-
 step "schema-diff —— 对比两个 schema"
 assert "schema-diff 能看出只在源库的表" "CREATE TABLE \`${TABLE_A}\`" \
   schema-diff -S default -T target --source "${SCHEMA_A}" --target "${SCHEMA_B}"

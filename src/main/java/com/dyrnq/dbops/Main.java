@@ -21,7 +21,6 @@ import picocli.CommandLine;
             BCryptPassword.class,
             SchemaDiff.class,
             SchemaToDoris.class,
-            WoodGen.class,
             Info.class,
             Process.class,
             Tables.class,
