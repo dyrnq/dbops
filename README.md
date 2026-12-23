@@ -102,9 +102,13 @@ build stops with "provides a reachability-metadata schema, but your GraalVM inst
 mvn -P native clean native:compile    # -> target/dbops (target/dbops.exe on Windows)
 ```
 
-The reflection that solon-aot cannot infer on its own -- the datasource implementation class and the
-JDBC driver, both of which are loaded by `Class.forName` at runtime -- is registered by hand in
-`src/main/java/com/dyrnq/dbops/aot/DbopsRuntimeNativeRegistrar.java`.
+The reflection that solon-aot cannot infer on its own is registered by hand in
+`src/main/java/com/dyrnq/dbops/aot/DbopsRuntimeNativeRegistrar.java`:
+
+- the datasource implementation class and the JDBC driver, both of which are loaded by
+  `Class.forName` at runtime
+- the picocli subcommands -- picocli creates them reflectively and fills their `@Option` fields
+  through `Field.get/set`, so the constructors and the fields have to be in the image
 
 ### test
 
