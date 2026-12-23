@@ -25,7 +25,8 @@ TMP_FILE="$(mktemp)"
 trap 'rm -f "${TMP_FILE}"' EXIT
 sed -E "s/(VERSION[[:space:]]*=[[:space:]]*)\"v[^\"]*\"/\1\"v${ver}\"/" \
   src/main/java/com/dyrnq/dbops/Constants.java > "${TMP_FILE}"
-mv "${TMP_FILE}" src/main/java/com/dyrnq/dbops/Constants.java
+# 用 cat 覆盖而不是 mv:临时文件在 /tmp 下,mv 跨文件系统会换掉文件权限
+cat "${TMP_FILE}" > src/main/java/com/dyrnq/dbops/Constants.java
 trap - EXIT
 
 if ! grep -qF "\"v${ver}\"" src/main/java/com/dyrnq/dbops/Constants.java; then
