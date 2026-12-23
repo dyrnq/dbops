@@ -60,6 +60,7 @@ jobs:
   e2e-native:
     name: e2e (native) ${{ matrix.plat }}
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
 
     strategy:
       fail-fast: false
@@ -71,7 +72,10 @@ jobs:
             bin: target/dbops
             db: true
           # macOS:runner 上的 Docker 跑的是 Linux 容器,整套 e2e 也能跑
-          - os: macos-latest
+          # 用 macos-15 而不是 macos-latest: GraalVM 25 起不再提供 macos-x64 的安装包
+          # (Intel Mac 只能走付费的 macos-*-large runner),所以 macOS 只能是 arm64;
+          # macos-latest 现在指向刚发布的 macOS 26,runner 供给更紧张,固定到 macos-15 更稳
+          - os: macos-15
             plat: darwin-arm64
             bin: target/dbops
             db: true
