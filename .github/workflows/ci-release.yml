@@ -12,21 +12,26 @@ on:
   push:
     tags:
       - "v*.*.*"
+
+permissions:
+  contents: write
+
 jobs:
   build:
 
     runs-on: ubuntu-latest
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Set up JDK 21
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6
         with:
           java-version: '21'
           distribution: 'temurin'
+          problem-matcher: true
       - name: Get version
         id: get_version
-        run: echo ::set-output name=VERSION::${GITHUB_REF/refs\/tags\//}
+        run: echo "VERSION=${GITHUB_REF/refs\/tags\//}" >> "$GITHUB_OUTPUT"
 
       - name: Test version
         run: |
@@ -34,19 +39,12 @@ jobs:
           echo ${{ github.ref }}
 
       -
-        name: Set up JDK 21
-        uses: actions/setup-java@v4
-        with:
-          distribution: 'temurin'
-          java-version: '21'
-
-      -
         name: Java Environment
         run: env | grep '^JAVA'
 
       -
         name: Cache Maven packages
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.m2
           key: ${{ runner.os }}-m2-${{ hashFiles('**/pom.xml') }}
@@ -61,8 +59,19 @@ jobs:
         run: |
           sha256sum target/dbops.jar > target/dbops.jar.sha256sum
 
+      -
+        name: Verify jar version
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          jar_ver=$(java -jar target/dbops.jar version | tr -d '[:space:]')
+          tag_ver="${{ steps.get_version.outputs.VERSION }}"
+          if [ "$jar_ver" != "$tag_ver" ]; then
+            echo "version mismatch: jar=$jar_ver tag=$tag_ver" >&2
+            exit 1
+          fi
+
       - name: Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         if: startsWith(github.ref, 'refs/tags/')
         with:
           body: |

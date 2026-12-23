@@ -8,5 +8,16 @@ fi
 
 ver=$(/tmp/xq -x /project/version < pom.xml)
 echo "ver=${ver}"
-sed -i "s/VERSION=\"v[^\"]*\"/VERSION=\"v$ver\"/" src/main/java/com/dyrnq/dbops/Constants.java
+if [ -z "${ver}" ]; then
+  echo "failed to read /project/version from pom.xml" >&2
+  exit 1
+fi
+
+# NOTE: the pattern must tolerate whitespace around "=" -- spotless formats it as `VERSION = "v1.1.9"`
+sed -i -E "s/(VERSION[[:space:]]*=[[:space:]]*)\"v[^\"]*\"/\1\"v${ver}\"/" src/main/java/com/dyrnq/dbops/Constants.java
+if ! grep -qF "\"v${ver}\"" src/main/java/com/dyrnq/dbops/Constants.java; then
+  echo "failed to sync version v${ver} into Constants.java" >&2
+  exit 1
+fi
+
 mvn clean package -Dmaven.test.skip=true --file pom.xml
