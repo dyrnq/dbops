@@ -40,6 +40,15 @@ if [ ! -e "${BIN}" ]; then
 fi
 
 APP_HOME="${DBOPS_HOME:-${HOME}}"
+# Windows 上 native 镜像按 USERPROFILE(Windows 路径)去找 <user.home>/.dbops/config.yaml，
+# 而 Git Bash 里的 $HOME 是 POSIX 路径(/c/Users/xxx)——两者指向同一个目录，但拼写不同，
+# 写文件要用 POSIX 路径，交给 JVM/native 的 user.home 要用 Windows 路径。
+JAVA_HOME_DIR="${APP_HOME}"
+if [ -z "${DBOPS_HOME:-}" ] && [ -n "${USERPROFILE:-}" ] && command -v cygpath >/dev/null 2>&1; then
+  APP_HOME="$(cygpath -u "${USERPROFILE}")"
+  JAVA_HOME_DIR="$(cygpath -w "${USERPROFILE}")"
+fi
+
 CONFIG_DIR="${APP_HOME}/.dbops"
 CONFIG_FILE="${CONFIG_DIR}/config.yaml"
 # 导出去，方便把 jar 包成"可执行文件"来本地验证这个脚本
@@ -59,7 +68,7 @@ esac
 
 run_dbops() {
   if [ "${IS_JAR}" = "true" ]; then
-    java -Duser.home="${APP_HOME}" -jar "${BIN}" "$@"
+    java -Duser.home="${JAVA_HOME_DIR}" -jar "${BIN}" "$@"
   else
     "${BIN}" "$@"
   fi

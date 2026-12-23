@@ -5,6 +5,11 @@
 #   - 这里每次 push 都跑，负责尽早发现问题。native-image 的坑（JCE、反射、classpath
 #     资源）只有在镜像里跑才暴露得出来，所以除了 jar，native 镜像也跑同一套用例。
 #
+# native 镜像按平台铺开（native-image 不能交叉编译，每个平台都得自己编）：
+#   - Linux / macOS：跑完整 e2e（带数据库容器）
+#   - Windows：runner 上的 Docker 是 Windows 容器，起不了 mysql/postgres，
+#     只能跑不连库的冒烟测试（smoke-test.sh）
+#
 # 用例在 e2e-test.sh 里，脚本自己拉数据库容器、造数据、生成配置，跑完收拾干净。
 
 name: E2E
@@ -53,8 +58,29 @@ jobs:
         run: ./e2e-test.sh target/dbops.jar "${{ steps.ver.outputs.ver }}"
 
   e2e-native:
-    name: e2e (native)
-    runs-on: ubuntu-latest
+    name: e2e (native) ${{ matrix.plat }}
+    runs-on: ${{ matrix.os }}
+
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Linux:完整 e2e(带数据库容器)
+          - os: ubuntu-latest
+            plat: linux-x64
+            bin: target/dbops
+            db: true
+          # macOS:runner 上的 Docker 跑的是 Linux 容器,整套 e2e 也能跑
+          - os: macos-latest
+            plat: darwin-arm64
+            bin: target/dbops
+            db: true
+          # Windows:runner 上的 Docker 是 Windows 容器,起不了 mysql/postgres,
+          #          只能跑不连库的那部分(冒烟测试)
+          - os: windows-latest
+            plat: windows-x64
+            bin: target/dbops.exe
+            db: false
 
     steps:
       - uses: actions/checkout@v7
@@ -78,6 +104,7 @@ jobs:
 
       - name: Get version
         id: ver
+        shell: bash
         # version 子命令打印的是 Constants.VERSION,带 v 前缀
         run: echo "ver=v$(mvn help:evaluate -Dexpression=project.version -q -DforceStdout --file pom.xml)" >> "$GITHUB_OUTPUT"
 
@@ -92,4 +119,12 @@ jobs:
           mvn -B clean native:compile -P native -Dmaven.test.skip=true --file pom.xml
 
       - name: E2E test
-        run: ./e2e-test.sh target/dbops "${{ steps.ver.outputs.ver }}"
+        if: matrix.db
+        shell: bash
+        run: ./e2e-test.sh ${{ matrix.bin }} "${{ steps.ver.outputs.ver }}"
+
+      # Windows 上没有 Linux 容器,跑不了带库的 e2e,只跑不连库的冒烟测试
+      - name: Smoke test
+        if: ${{ !matrix.db }}
+        shell: bash
+        run: ./smoke-test.sh ${{ matrix.bin }} "${{ steps.ver.outputs.ver }}"

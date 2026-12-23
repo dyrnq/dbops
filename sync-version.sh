@@ -17,7 +17,17 @@ if [ -z "${ver}" ] || [ "${ver}" = "null" ]; then
 fi
 
 # NOTE: the pattern must tolerate whitespace around "=" -- spotless formats it as `VERSION = "v1.1.9"`
-sed -i -E "s/(VERSION[[:space:]]*=[[:space:]]*)\"v[^\"]*\"/\1\"v${ver}\"/" src/main/java/com/dyrnq/dbops/Constants.java
+#
+# 不直接用 `sed -i`：GNU sed 的 `-i` 和 BSD sed(macOS)的 `-i` 语义不一样，
+# BSD 上 `sed -i -E` 会把 "-E" 当成备份文件的后缀，扩展的正则开关就没了，
+# 结果是替换不生效。这里改成写临时文件再替换回去，两边行为一致。
+TMP_FILE="$(mktemp)"
+trap 'rm -f "${TMP_FILE}"' EXIT
+sed -E "s/(VERSION[[:space:]]*=[[:space:]]*)\"v[^\"]*\"/\1\"v${ver}\"/" \
+  src/main/java/com/dyrnq/dbops/Constants.java > "${TMP_FILE}"
+mv "${TMP_FILE}" src/main/java/com/dyrnq/dbops/Constants.java
+trap - EXIT
+
 if ! grep -qF "\"v${ver}\"" src/main/java/com/dyrnq/dbops/Constants.java; then
   echo "failed to sync version v${ver} into Constants.java" >&2
   exit 1
