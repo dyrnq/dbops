@@ -123,6 +123,8 @@ The reflection that solon-aot cannot infer on its own is registered by hand in
 `e2e-test.sh` starts the database containers, creates the fixtures and writes `~/.dbops/config.yaml`
 on its own; it puts your original config back and removes the containers when it is done.
 `E2E_VERBOSE=1` additionally prints the raw output of every command it runs.
+`E2E_DB_MODE=local` makes it use MySQL/PostgreSQL that already run on the machine instead of
+starting containers -- that is what the macOS CI leg does, see `macos-db-setup.sh`.
 
 The `E2E` workflow runs the jar and the native image on every push. The native image is built
 per platform, since `native-image` cannot cross-compile:
@@ -130,7 +132,7 @@ per platform, since `native-image` cannot cross-compile:
 | platform | native binary | test |
 | --- | --- | --- |
 | Linux x64 | `target/dbops` | `e2e-test.sh` (MySQL + PostgreSQL containers) |
-| macOS arm64 | `target/dbops` | `e2e-test.sh` (MySQL + PostgreSQL containers) |
+| macOS arm64 | `target/dbops` | `e2e-test.sh` (MySQL + PostgreSQL installed by Homebrew -- the macOS runner image has no Docker) |
 | Windows x64 | `target/dbops.exe` | `smoke-test.sh` only -- the Docker on a Windows runner runs Windows containers, so there are no MySQL/PostgreSQL images to start |
 
 GitHub hands out macOS arm64 runners unevenly, and a job that never gets one fails after 15

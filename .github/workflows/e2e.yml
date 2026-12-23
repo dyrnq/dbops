@@ -6,7 +6,10 @@
 #     资源）只有在镜像里跑才暴露得出来，所以除了 jar，native 镜像也跑同一套用例。
 #
 # native 镜像按平台铺开（native-image 不能交叉编译，每个平台都得自己编）：
-#   - Linux / macOS：跑完整 e2e（带数据库容器）
+#   - Linux：跑完整 e2e（docker 起的 mysql / postgresql）
+#   - macOS：也跑完整 e2e，但 runner 镜像里没有 docker，macOS 虚拟机里也没有嵌套
+#     虚拟化（colima / lima 那套用不了），所以数据库改成 Homebrew 装的原生服务
+#     （版本和容器一致：mysql 8.4 / postgresql 16）
 #   - Windows：runner 上的 Docker 是 Windows 容器，起不了 mysql/postgres，
 #     只能跑不连库的冒烟测试（smoke-test.sh）
 #
@@ -137,8 +140,19 @@ jobs:
           ./sync-version.sh
           mvn -B clean native:compile -P native -Dmaven.test.skip=true --file pom.xml
 
-      - name: E2E test
-        if: matrix.db
+      # macOS 的 runner 镜像里没有 docker，数据库改用 Homebrew 装的原生服务
+      # (版本和 Linux 腿的容器一致)，见 macos-db-setup.sh
+      - name: E2E test (macOS)
+        if: matrix.os == 'macos-15'
+        shell: bash
+        env:
+          E2E_DB_MODE: local
+        run: |
+          ./macos-db-setup.sh
+          ./e2e-test.sh ${{ matrix.bin }} "${{ steps.ver.outputs.ver }}"
+
+      - name: E2E test (docker)
+        if: matrix.db && matrix.os != 'macos-15'
         shell: bash
         run: ./e2e-test.sh ${{ matrix.bin }} "${{ steps.ver.outputs.ver }}"
 

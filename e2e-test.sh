@@ -16,6 +16,10 @@
 #   MYSQL_IMAGE / PG_IMAGE     容器镜像，默认 mysql:8.4 / postgres:16-alpine
 #   MYSQL_PORT / PG_PORT       映射到宿主机的端口，默认 13399 / 15432
 #   E2E_KEEP_CONTAINERS=1      测完不拆容器，方便手工排查
+#   E2E_DB_MODE=docker|local   怎么连数据库：
+#                               docker（默认）自己拉容器起 MySQL / PostgreSQL；
+#                               local 用已经在跑的本机数据库（macOS 的 runner
+#                               没有 docker，只能这样，见 macos-db-setup.sh）
 #
 set -Eeo pipefail
 
@@ -37,6 +41,21 @@ MYSQL_PORT="${MYSQL_PORT:-13399}"
 PG_PORT="${PG_PORT:-15432}"
 MYSQL_PASSWORD="${MYSQL_PASSWORD:-root}"
 PG_PASSWORD="${PG_PASSWORD:-root}"
+DB_MODE="${E2E_DB_MODE:-docker}"
+
+if [ "${DB_MODE}" != "docker" ] && [ "${DB_MODE}" != "local" ]; then
+  echo "E2E_DB_MODE 只支持 docker / local，收到的是 '${DB_MODE}'" >&2
+  exit 2
+fi
+
+# 本机模式：MySQL / PostgreSQL 是 Homebrew 装的 keg-only 版本，
+# 它们的命令行不在 PATH 上，这里补进去
+if [ "${DB_MODE}" = "local" ] && command -v brew >/dev/null 2>&1; then
+  for formula in "${MYSQL_FORMULA:-mysql@8.4}" "${PG_FORMULA:-postgresql@16}"; do
+    PATH="$(brew --prefix "${formula}")/bin:${PATH}"
+  done
+  export PATH
+fi
 
 MYSQL_CONTAINER="dbops-e2e-mysql"
 PG_CONTAINER="dbops-e2e-pg"
@@ -92,7 +111,7 @@ cleanup() {
   fi
   rm -rf "${WORK_DIR}"
 
-  if [ "${E2E_KEEP_CONTAINERS:-0}" != "1" ]; then
+  if [ "${DB_MODE}" = "docker" ] && [ "${E2E_KEEP_CONTAINERS:-0}" != "1" ]; then
     docker rm -f "${MYSQL_CONTAINER}" "${PG_CONTAINER}" >/dev/null 2>&1 || true
   fi
 }
@@ -165,22 +184,41 @@ assert_fails() {
 }
 
 step "准备数据库容器"
-docker rm -f "${MYSQL_CONTAINER}" "${PG_CONTAINER}" >/dev/null 2>&1 || true
-docker run -d --name "${MYSQL_CONTAINER}" \
-  -e MYSQL_ROOT_PASSWORD="${MYSQL_PASSWORD}" -p "${MYSQL_PORT}:3306" "${MYSQL_IMAGE}" >/dev/null
-docker run -d --name "${PG_CONTAINER}" \
-  -e POSTGRES_PASSWORD="${PG_PASSWORD}" -p "${PG_PORT}:5432" "${PG_IMAGE}" >/dev/null
+if [ "${DB_MODE}" = "docker" ]; then
+  docker rm -f "${MYSQL_CONTAINER}" "${PG_CONTAINER}" >/dev/null 2>&1 || true
+  docker run -d --name "${MYSQL_CONTAINER}" \
+    -e MYSQL_ROOT_PASSWORD="${MYSQL_PASSWORD}" -p "${MYSQL_PORT}:3306" "${MYSQL_IMAGE}" >/dev/null
+  docker run -d --name "${PG_CONTAINER}" \
+    -e POSTGRES_PASSWORD="${PG_PASSWORD}" -p "${PG_PORT}:5432" "${PG_IMAGE}" >/dev/null
+else
+  echo "本机模式：用已经在跑的 MySQL(:${MYSQL_PORT}) / PostgreSQL(:${PG_PORT})"
+fi
+
+# 探活：容器里 exec 进去问，本机就直接问
+mysql_ping() {
+  if [ "${DB_MODE}" = "docker" ]; then
+    docker exec "${MYSQL_CONTAINER}" mysqladmin ping -h 127.0.0.1 -uroot -p"${MYSQL_PASSWORD}" --silent >/dev/null 2>&1
+  else
+    mysqladmin ping -h 127.0.0.1 -P "${MYSQL_PORT}" -uroot -p"${MYSQL_PASSWORD}" --silent >/dev/null 2>&1
+  fi
+}
+
+pg_ping() {
+  if [ "${DB_MODE}" = "docker" ]; then
+    docker exec "${PG_CONTAINER}" pg_isready -U postgres >/dev/null 2>&1
+  else
+    pg_isready -h 127.0.0.1 -p "${PG_PORT}" -U postgres >/dev/null 2>&1
+  fi
+}
 
 echo "等待 MySQL / PostgreSQL 就绪..."
 mysql_ready=0
 pg_ready=0
 for i in $(seq 1 120); do
-  if [ "${mysql_ready}" -eq 0 ] &&
-    docker exec "${MYSQL_CONTAINER}" mysqladmin ping -h 127.0.0.1 -uroot -p"${MYSQL_PASSWORD}" --silent >/dev/null 2>&1; then
+  if [ "${mysql_ready}" -eq 0 ] && mysql_ping; then
     mysql_ready=1
   fi
-  if [ "${pg_ready}" -eq 0 ] &&
-    docker exec "${PG_CONTAINER}" pg_isready -U postgres >/dev/null 2>&1; then
+  if [ "${pg_ready}" -eq 0 ] && pg_ping; then
     pg_ready=1
   fi
   if [ "${mysql_ready}" -eq 1 ] && [ "${pg_ready}" -eq 1 ]; then
@@ -190,13 +228,23 @@ for i in $(seq 1 120); do
   sleep 2
 done
 if [ "${mysql_ready}" -ne 1 ] || [ "${pg_ready}" -ne 1 ]; then
-  echo "数据库容器没能在预期时间内就绪" >&2
-  docker logs "${MYSQL_CONTAINER}" 2>&1 | tail -20 >&2 || true
+  echo "数据库没能在预期时间内就绪" >&2
+  if [ "${DB_MODE}" = "docker" ]; then
+    docker logs "${MYSQL_CONTAINER}" 2>&1 | tail -20 >&2 || true
+  fi
   exit 1
 fi
 
 step "造测试数据"
-docker exec "${MYSQL_CONTAINER}" mysql -h 127.0.0.1 -uroot -p"${MYSQL_PASSWORD}" -e "
+if [ "${DB_MODE}" = "docker" ]; then
+  mysql_exec() { docker exec "${MYSQL_CONTAINER}" mysql -h 127.0.0.1 -uroot -p"${MYSQL_PASSWORD}" "$@"; }
+  psql_exec() { docker exec "${PG_CONTAINER}" psql -U postgres "$@"; }
+else
+  mysql_exec() { mysql -h 127.0.0.1 -P "${MYSQL_PORT}" -uroot -p"${MYSQL_PASSWORD}" "$@"; }
+  psql_exec() { psql -h 127.0.0.1 -p "${PG_PORT}" -U postgres -d postgres "$@"; }
+fi
+
+mysql_exec -e "
 CREATE DATABASE IF NOT EXISTS ${SCHEMA_A};
 CREATE DATABASE IF NOT EXISTS ${SCHEMA_B};
 USE ${SCHEMA_A};
@@ -206,7 +254,7 @@ INSERT INTO ${TABLE_A}(name, email, age) VALUES ('alice','alice@example.com',30)
 USE ${SCHEMA_B};
 CREATE TABLE IF NOT EXISTS ${TABLE_B}(id BIGINT PRIMARY KEY AUTO_INCREMENT, sku VARCHAR(32) NOT NULL) COMMENT='item table';
 " >/dev/null
-docker exec "${PG_CONTAINER}" psql -U postgres -c \
+psql_exec -c \
   "CREATE TABLE IF NOT EXISTS ${PG_TABLE}(id INT PRIMARY KEY, note TEXT);" >/dev/null
 ok "schema ${SCHEMA_A}/${SCHEMA_B} 和表已就位"
 
