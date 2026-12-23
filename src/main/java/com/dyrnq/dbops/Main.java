@@ -4,12 +4,13 @@ import cn.hutool.core.io.FileUtil;
 import com.dyrnq.dbops.command.*;
 import com.dyrnq.dbops.command.Process;
 import java.io.File;
-import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.lang3.RegExUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.commons.lang3.Strings;
 import org.apache.commons.lang3.SystemUtils;
 import org.noear.solon.Solon;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import picocli.CommandLine;
 
 @picocli.CommandLine.Command(
@@ -28,8 +29,9 @@ import picocli.CommandLine;
         },
         mixinStandardHelpOptions = true,
         showDefaultValues = true)
-@Slf4j
 public class Main implements Runnable {
+    private static final Logger log = LoggerFactory.getLogger(Main.class);
+
     public static String homeAbsolutePath(String home, String appName) {
         String homeAbsolutePath = "";
         String systemUserDir = SystemUtils.getUserHome().getAbsolutePath();

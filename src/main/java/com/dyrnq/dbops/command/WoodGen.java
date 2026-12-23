@@ -14,11 +14,12 @@ import java.sql.SQLException;
 import java.util.*;
 import java.util.concurrent.Callable;
 import java.util.regex.Pattern;
-import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.io.FileUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.commons.lang3.Strings;
 import org.noear.solon.data.sql.SqlUtils;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import picocli.CommandLine;
 
 @CommandLine.Command(
@@ -27,8 +28,8 @@ import picocli.CommandLine;
         name = "wood",
         aliases = {"gen"},
         description = "Wood gen <https://gitee.com/noear/wood>")
-@Slf4j
 public class WoodGen extends CommonOptions implements Callable<Integer> {
+    private static final Logger log = LoggerFactory.getLogger(WoodGen.class);
 
     private static final Pattern LOWER_CASE = Pattern.compile("[a-z]");
     private static final String DEFAULT_DOMAIN_SUBPACKAGE_NAME = "model";

@@ -5,9 +5,10 @@ import com.google.gson.GsonBuilder;
 import java.util.*;
 import java.util.concurrent.Callable;
 import java.util.stream.Collectors;
-import lombok.extern.slf4j.Slf4j;
 import org.noear.snack4.ONode;
 import org.noear.solon.data.sql.SqlUtils;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import picocli.CommandLine;
 
 @CommandLine.Command(
@@ -16,8 +17,9 @@ import picocli.CommandLine;
         name = "schema-diff",
         aliases = {"sd"},
         description = "SchemaDiff")
-@Slf4j
 public class SchemaDiff implements Callable<Integer> {
+    private static final Logger log = LoggerFactory.getLogger(SchemaDiff.class);
+
     @CommandLine.Option(
             names = {"-source-ds", "--source-ds", "-S"},
             description = "source datasource name",

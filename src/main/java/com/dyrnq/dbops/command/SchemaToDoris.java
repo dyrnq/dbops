@@ -12,11 +12,12 @@ import java.util.*;
 import java.util.concurrent.Callable;
 import java.util.regex.Pattern;
 import javax.sql.DataSource;
-import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.lang3.StringUtils;
 import org.noear.snack4.ONode;
 import org.noear.solon.Solon;
 import org.noear.solon.data.sql.SqlUtils;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import picocli.CommandLine;
 
 @CommandLine.Command(
@@ -25,8 +26,9 @@ import picocli.CommandLine;
         name = "schema-to-doris",
         aliases = {"std"},
         description = "SchemaToDoris")
-@Slf4j
 public class SchemaToDoris implements Callable<Integer> {
+    private static final Logger log = LoggerFactory.getLogger(SchemaToDoris.class);
+
     @CommandLine.Option(
             names = {"-source-ds", "--source-ds", "-S"},
             description = "source datasource name",
