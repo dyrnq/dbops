@@ -6,7 +6,7 @@
 #     资源）只有在镜像里跑才暴露得出来，所以除了 jar，native 镜像也跑同一套用例。
 #
 # native 镜像按平台铺开（native-image 不能交叉编译，每个平台都得自己编）：
-#   - Linux：跑完整 e2e（docker 起的 mysql / postgresql）
+#   - Linux x64 / arm64：跑完整 e2e（docker 起的 mysql / postgresql）
 #   - macOS：也跑完整 e2e，但 runner 镜像里没有 docker，macOS 虚拟机里也没有嵌套
 #     虚拟化（colima / lima 那套用不了），所以数据库改成 Homebrew 装的原生服务
 #     （版本和容器一致：mysql 8.4 / postgresql 16）
@@ -84,6 +84,13 @@ jobs:
           # Linux:完整 e2e(带数据库容器)
           - os: ubuntu-latest
             plat: linux-x64
+            bin: target/dbops
+            db: true
+            optional: false
+          # Linux arm64:native-image 不能交叉编译,arm64 的产物只能在 arm64 机器上编。
+          # 公开仓库可以用 GitHub 免费的 arm64 runner(ubuntu-24.04-arm)
+          - os: ubuntu-24.04-arm
+            plat: linux-arm64
             bin: target/dbops
             db: true
             optional: false

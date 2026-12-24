@@ -54,7 +54,9 @@ jobs:
 
           # macos-latest 是 Apple Silicon(arm64)。Intel macOS 只能跑在
           # macos-15-intel 上，那是付费的 Larger Runner，默认不构建。
-          legs='[{"os":"ubuntu-latest","plat":"linux-x64"},{"os":"macos-latest","plat":"darwin-arm64"},{"os":"windows-latest","plat":"windows-x64"}]'
+          # linux-arm64 同样不能交叉编译——必须在 arm64 的机器上编，
+          # 公开仓库可以用 GitHub 免费的 arm64 runner(ubuntu-24.04-arm)。
+          legs='[{"os":"ubuntu-latest","plat":"linux-x64"},{"os":"ubuntu-24.04-arm","plat":"linux-arm64"},{"os":"macos-latest","plat":"darwin-arm64"},{"os":"windows-latest","plat":"windows-x64"}]'
           flag="${INCLUDE_INTEL_MAC:-false}"
           if [ "${NATIVE_INTEL_MAC:-false}" = "true" ]; then
             flag=true
@@ -182,9 +184,9 @@ jobs:
           fi
           ./smoke-test.sh "${BIN}" "${EXPECT_VERSION}"
 
-      # 只有 Linux 这一档能拉数据库容器，对着真实库把每个子命令都跑一遍
+      # 只有 Linux 这两档能拉数据库容器，对着真实库把每个子命令都跑一遍
       - name: E2E test on ${{ matrix.plat }}
-        if: matrix.plat == 'linux-x64'
+        if: matrix.plat == 'linux-x64' || matrix.plat == 'linux-arm64'
         shell: bash
         env:
           EXPECT_VERSION: ${{ startsWith(github.ref, 'refs/tags/') && needs.prep.outputs.version || '' }}
@@ -235,6 +237,7 @@ jobs:
             | 平台 | 文件 |
             | --- | --- |
             | Linux x86_64 | `dbops-linux-x64-${{ needs.prep.outputs.version }}` |
+            | Linux arm64 | `dbops-linux-arm64-${{ needs.prep.outputs.version }}` |
             | macOS arm64 | `dbops-darwin-arm64-${{ needs.prep.outputs.version }}` |
             | Windows x86_64 | `dbops-windows-x64-${{ needs.prep.outputs.version }}.exe` |
 

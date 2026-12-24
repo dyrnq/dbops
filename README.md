@@ -132,8 +132,12 @@ per platform, since `native-image` cannot cross-compile:
 | platform | native binary | test |
 | --- | --- | --- |
 | Linux x64 | `target/dbops` | `e2e-test.sh` (MySQL + PostgreSQL containers) |
+| Linux arm64 | `target/dbops` | `e2e-test.sh` (MySQL + PostgreSQL containers) |
 | macOS arm64 | `target/dbops` | `e2e-test.sh` (MySQL + PostgreSQL installed by Homebrew -- the macOS runner image has no Docker) |
 | Windows x64 | `target/dbops.exe` | `smoke-test.sh` only -- the Docker on a Windows runner runs Windows containers, so there are no MySQL/PostgreSQL images to start |
+
+`native-image` cannot cross-compile, so each architecture is built on a runner of that
+architecture: `ubuntu-24.04-arm` for Linux arm64, `macos-15` for macOS arm64.
 
 GitHub hands out macOS arm64 runners unevenly, and a job that never gets one fails after 15
 minutes with "not acquired by Runner of type hosted" -- that is a platform capacity problem,
