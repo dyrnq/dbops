@@ -218,7 +218,8 @@ jobs:
         run: |
           mkdir -p release
           find dist -type f -exec cp {} release/ \;
-          cd release && sha256sum * > SHA256SUMS
+          # 在子 shell 里算校验和：否则 cd 出去之后，后面的路径全对不上了
+          (cd release && sha256sum * > SHA256SUMS)
           ls -la release
 
       - name: Release
