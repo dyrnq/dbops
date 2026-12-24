@@ -203,7 +203,9 @@ jobs:
   # 整个 workflow 里只有这一个 job 创建 Release，tag 推送时不会撞车
   release:
     name: release
-    needs: [jar, native]
+    # prep 也要列进来：needs 上下文里只有**直接**依赖，
+    # 少了它正文里的 ${{ needs.prep.outputs.version }} 会展开成空字符串
+    needs: [prep, jar, native]
     if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
 
