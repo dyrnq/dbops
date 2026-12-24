@@ -2,6 +2,7 @@ package com.dyrnq.dbops.command;
 
 import com.dyrnq.dbops.dialect.Dialect;
 import com.dyrnq.dbops.dialect.Dialects;
+import com.dyrnq.dbops.utils.Datasources;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import java.util.*;
@@ -67,8 +68,8 @@ public class SchemaDiff implements Callable<Integer> {
     @Override
     public Integer call() throws Exception {
         try {
-            SqlUtils sourceSqlUtils = SqlUtils.ofName(sourceDatasource);
-            SqlUtils targetSqlUtils = SqlUtils.ofName(targetDatasource);
+            SqlUtils sourceSqlUtils = Datasources.ofName(sourceDatasource);
+            SqlUtils targetSqlUtils = Datasources.ofName(targetDatasource);
 
             // schema-diff 依赖 SHOW CREATE TABLE / information_schema 的 MySQL 列定义,
             // PostgreSQL 没有等价实现,这里直接说明,而不是抛一堆看不懂的 SQL 错误

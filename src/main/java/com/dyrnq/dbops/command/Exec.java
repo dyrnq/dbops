@@ -1,5 +1,6 @@
 package com.dyrnq.dbops.command;
 
+import com.dyrnq.dbops.utils.Datasources;
 import java.util.List;
 import java.util.concurrent.Callable;
 import org.noear.solon.data.sql.SqlUtils;
@@ -18,7 +19,7 @@ public class Exec extends CommonOptions implements Callable<Integer> {
 
     @Override
     public Integer call() throws Exception {
-        SqlUtils sqlUtils = SqlUtils.ofName(ds);
+        SqlUtils sqlUtils = Datasources.ofName(ds);
         List<String> list = sqlUtils.sql(sql).queryRowList(String.class);
         if (alwaysList) {
             System.out.println(list);

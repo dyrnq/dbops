@@ -17,6 +17,9 @@ solon:
 EOF
 ```
 
+配置里的数据源名对应命令行的 `--ds`（默认 `default`）。名字写错、或者配置文件根本没建时，
+不会抛框架内部的空指针，而是一句能看懂的提示：配置文件在哪、里面配了哪些数据源。
+
 ## database support
 
 MySQL 和 PostgreSQL 都能用。方言差异收在 `com.dyrnq.dbops.dialect` 里，

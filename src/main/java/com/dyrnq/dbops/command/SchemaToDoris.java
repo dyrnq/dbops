@@ -3,6 +3,7 @@ package com.dyrnq.dbops.command;
 import cn.hutool.db.dialect.DriverUtil;
 import com.dyrnq.dbops.dialect.Dialect;
 import com.dyrnq.dbops.dialect.Dialects;
+import com.dyrnq.dbops.utils.Datasources;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import com.zaxxer.hikari.HikariDataSource;
@@ -131,7 +132,7 @@ public class SchemaToDoris implements Callable<Integer> {
     @Override
     public Integer call() throws Exception {
         try {
-            SqlUtils sourceSqlUtils = SqlUtils.ofName(sourceDatasource);
+            SqlUtils sourceSqlUtils = Datasources.ofName(sourceDatasource);
 
             // 转换逻辑是照着 MySQL 的 SHOW CREATE TABLE 写的,
             // PostgreSQL 没有等价实现,这里直接说明,而不是抛一堆看不懂的 SQL 错误
@@ -604,7 +605,7 @@ public class SchemaToDoris implements Callable<Integer> {
         // Add columns based on actual table schema
         try {
             List<Map<String, String>> columns =
-                    getColumns(SqlUtils.ofName(sourceDatasource), sourceSchema, sourceTable);
+                    getColumns(Datasources.ofName(sourceDatasource), sourceSchema, sourceTable);
             for (int i = 0; i < columns.size(); i++) {
                 Map<String, String> column = columns.get(i);
                 String columnName = column.get("COLUMN_NAME");
@@ -763,7 +764,7 @@ public class SchemaToDoris implements Callable<Integer> {
         // Add columns based on actual table schema
         try {
             List<Map<String, String>> columns =
-                    getColumns(SqlUtils.ofName(sourceDatasource), sourceSchema, sourceTable);
+                    getColumns(Datasources.ofName(sourceDatasource), sourceSchema, sourceTable);
             for (int i = 0; i < columns.size(); i++) {
                 Map<String, String> column = columns.get(i);
                 String columnName = column.get("COLUMN_NAME");

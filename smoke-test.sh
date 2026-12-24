@@ -195,6 +195,25 @@ expect_reflection_ok() {
 expect_reflection_ok "db" run_dbops db
 expect_reflection_ok "exec" run_dbops exec -s "select 1"
 
+# ---------------------------------------------------------------- 阶段 3
+step "数据源名不存在 —— 给可读提示，而不是 solon 内部的空指针"
+# 上面刚写的配置里只有 default 这一个数据源，所以 nosuch 一定找不到。
+# solon 自己在这里不会报错，而是等到执行 SQL 时抛一个 "ds is null" 的空指针，
+# 对使用者毫无意义；这里要的是一句能看懂的话。
+out="$(run_dbops db --ds nosuch 2>&1)" && rc=0 || rc=$?
+if [ "${rc}" -eq 0 ]; then
+  fail "\`db --ds nosuch\` 本该失败，却返回了 0"
+elif echo "${out}" | grep -qE "NullPointerException|ds is null"; then
+  fail "找不到数据源时抛了空指针，应该给一句能看懂的提示:"
+  echo "${out}" | head -5
+elif ! echo "${out}" | grep -q "找不到数据源"; then
+  fail "找不到数据源时没有给出提示:"
+  echo "${out}" | head -5
+else
+  ok "找不到数据源时给出了可读提示"
+  echo "${out}" | head -3 | sed 's/^/       /'
+fi
+
 # ---------------------------------------------------------------- 收尾
 printf '\n'
 if [ "${FAILED}" -eq 0 ]; then

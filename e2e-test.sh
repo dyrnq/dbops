@@ -358,6 +358,14 @@ assert_fails "schema-diff 在 PostgreSQL 上明确提示只支持 MySQL" \
 assert_fails "schema-to-doris 在 PostgreSQL 上明确提示只支持 MySQL" \
   'schema-to-doris 目前只支持 MySQL' schema-to-doris -S pg
 
+step "数据源名不存在 —— 给可读提示，而不是 solon 内部的空指针"
+assert_fails "db 遇到不存在的数据源要报错" \
+  '找不到数据源' db --ds nosuch
+assert_fails "process 遇到不存在的数据源要报错" \
+  '找不到数据源' process --ds nosuch
+assert_fails "schema-diff 遇到不存在的数据源要报错" \
+  '找不到数据源' schema-diff -S nosuch -T default --source "${SCHEMA_A}" --target "${SCHEMA_B}"
+
 # --------------------------------------------------------------------------
 printf '\n'
 if [ "${FAILED}" -eq 0 ]; then
