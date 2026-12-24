@@ -235,14 +235,14 @@ jobs:
             **jar**
             - [dbops.jar](https://github.com/dyrnq/dbops/releases/download/${{ needs.prep.outputs.version }}/dbops.jar) ([checksum](https://github.com/dyrnq/dbops/releases/download/${{ needs.prep.outputs.version }}/dbops.jar.sha256sum))
 
-            **native 可执行文件**（各自在对应平台上构建，并已在该平台跑过冒烟测试）
+            **native executables** (each one built on its own platform, and smoke-tested there)
 
-            | 平台 | 文件 |
+            | Platform | File |
             | --- | --- |
             | Linux x86_64 | `dbops-linux-x64-${{ needs.prep.outputs.version }}` |
             | Linux arm64 | `dbops-linux-arm64-${{ needs.prep.outputs.version }}` |
             | macOS arm64 | `dbops-darwin-arm64-${{ needs.prep.outputs.version }}` |
             | Windows x86_64 | `dbops-windows-x64-${{ needs.prep.outputs.version }}.exe` |
 
-            全部文件的校验和见 [SHA256SUMS](https://github.com/dyrnq/dbops/releases/download/${{ needs.prep.outputs.version }}/SHA256SUMS)。
+            SHA256 checksums for all files: [SHA256SUMS](https://github.com/dyrnq/dbops/releases/download/${{ needs.prep.outputs.version }}/SHA256SUMS).
           files: release/*
