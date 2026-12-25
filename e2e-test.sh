@@ -343,7 +343,7 @@ assert "explain 的计划里认得出表名" "\"table\"[[:space:]]*:[[:space:]]*
   explain -s "select * from ${TABLE_A}"
 assert "explain 支持 PostgreSQL 数据源" '"dialect"[[:space:]]*:[[:space:]]*"PostgreSQL"' \
   explain --ds pg -s "select 1"
-assert "explain --analyze 在 MySQL 上拿到真实耗时" '"actual time' \
+assert "explain --analyze 在 MySQL 上拿到真实耗时" 'actual time' \
   explain --analyze -s "select 1"
 assert "explain --analyze 在 PostgreSQL 上拿到真实耗时" '"Actual Total Time"' \
   explain --ds pg --analyze -s "select 1"
