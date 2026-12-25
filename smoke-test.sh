@@ -121,13 +121,14 @@ else
 fi
 
 step "help of every subcommand"
-for c in db tables exec variables info process bcrypt schema-diff schema-to-doris version; do
+SUBCOMMANDS="db tables exec variables info process bcrypt schema-diff schema-to-doris version kill explain"
+for c in ${SUBCOMMANDS}; do
   if ! run_dbops "${c}" --help >/dev/null 2>&1; then
     fail "\`${c} --help\` failed"
   fi
 done
 if [ "${STEP_FAILED}" -eq 0 ]; then
-  ok "top-level + 9 subcommands print help"
+  ok "top-level + $(echo ${SUBCOMMANDS} | wc -w) subcommands print help"
 fi
 
 # ---------------------------------------------------------------- 阶段 2
@@ -194,6 +195,7 @@ expect_reflection_ok() {
 # db / exec 会去连库
 expect_reflection_ok "db" run_dbops db
 expect_reflection_ok "exec" run_dbops exec -s "select 1"
+expect_reflection_ok "explain" run_dbops explain -s "select 1"
 
 # ---------------------------------------------------------------- 阶段 3
 step "数据源名不存在 —— 给可读提示，而不是 solon 内部的空指针"

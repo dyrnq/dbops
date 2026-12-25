@@ -26,7 +26,9 @@ import picocli.CommandLine;
             Info.class,
             Process.class,
             Tables.class,
-            Db.class
+            Db.class,
+            Kill.class,
+            Explain.class
         },
         mixinStandardHelpOptions = true,
         showDefaultValues = true)

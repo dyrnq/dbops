@@ -337,6 +337,76 @@ step "process —— 连接列表"
 assert "process 返回了进程列表" '"Id"[[:space:]]*:' process
 assert "process 支持 PostgreSQL 数据源" '"Id"[[:space:]]*:' process --ds pg
 
+step "explain —— 执行计划"
+assert "explain 返回了执行计划" '"plan"[[:space:]]*:' explain -s "select * from ${TABLE_A}"
+assert "explain 的计划里认得出表名" "\"table\"[[:space:]]*:[[:space:]]*\"${TABLE_A}\"" \
+  explain -s "select * from ${TABLE_A}"
+assert "explain 支持 PostgreSQL 数据源" '"dialect"[[:space:]]*:[[:space:]]*"PostgreSQL"' \
+  explain --ds pg -s "select 1"
+assert "explain --analyze 在 MySQL 上拿到真实耗时" '"actual time' \
+  explain --analyze -s "select 1"
+assert "explain --analyze 在 PostgreSQL 上拿到真实耗时" '"Actual Total Time"' \
+  explain --ds pg --analyze -s "select 1"
+
+step "kill —— 杀掉一个连接"
+# 起一个跑长查询的连接,拿到它的 id,再杀掉 —— 顺带验证"真能杀掉",不只是返回一句 ok
+mysql_exec -e "SELECT SLEEP(60);" &
+SLEEPER=$!
+SLEEP_ID=""
+for i in $(seq 1 10); do
+  SLEEP_ID="$(mysql_exec -N -B -e \
+    "select id from information_schema.processlist where info like '%SLEEP(60)%' and id <> connection_id();" \
+    | tr -d '[:space:]')"
+  if [ -n "${SLEEP_ID}" ]; then
+    break
+  fi
+  sleep 1
+done
+if [ -z "${SLEEP_ID}" ]; then
+  fail "找不到可以用来测试 kill 的连接"
+else
+  assert "kill 能杀掉一个正在跑查询的连接" '"ok"[[:space:]]*:[[:space:]]*true' kill "${SLEEP_ID}"
+  LEFT=1
+  for i in $(seq 1 10); do
+    LEFT="$(mysql_exec -N -B -e \
+      "select count(*) from information_schema.processlist where id = ${SLEEP_ID};" \
+      | tr -d '[:space:]')"
+    if [ "${LEFT}" = "0" ]; then
+      break
+    fi
+    sleep 1
+  done
+  if [ "${LEFT}" = "0" ]; then
+    ok "kill 之后那个连接确实没了"
+  else
+    fail "kill 之后连接还在(id=${SLEEP_ID})"
+  fi
+fi
+wait "${SLEEPER}" 2>/dev/null || true
+
+assert_fails "kill 一个不存在的连接要报错" \
+  'Unknown thread id|没能终止' kill 999999
+
+step "kill —— PostgreSQL"
+psql_exec -c "SELECT pg_sleep(60);" &
+PG_SLEEPER=$!
+PG_PID=""
+for i in $(seq 1 10); do
+  PG_PID="$(psql_exec -t -A -c \
+    "select pid from pg_stat_activity where query like '%pg_sleep%' and pid <> pg_backend_pid();" \
+    | tr -d '[:space:]')"
+  if [ -n "${PG_PID}" ]; then
+    break
+  fi
+  sleep 1
+done
+if [ -z "${PG_PID}" ]; then
+  fail "找不到可以用来测试 kill 的 PostgreSQL 连接"
+else
+  assert "kill 支持 PostgreSQL 数据源" '"ok"[[:space:]]*:[[:space:]]*true' kill --ds pg "${PG_PID}"
+fi
+wait "${PG_SLEEPER}" 2>/dev/null || true
+
 step "bcrypt —— 密码加密"
 assert "bcrypt 输出 \$2a\$ 哈希" '^\$2a\$[0-9]{2}\$[./A-Za-z0-9]{53}$' bcrypt -p "e2e-secret"
 

@@ -34,6 +34,25 @@ public interface Dialect {
     List<Map> processes(SqlUtils sqlUtils, boolean full) throws SQLException;
 
     /**
+     * 执行计划。
+     *
+     * @param sql 要解释的 SQL
+     * @param analyze true = 真的跑一遍再统计(拿得到真实耗时和实际行数);
+     *                MySQL 上写操作会真的生效,PG 里则在事务里跑完回滚
+     * @return 计划内容
+     */
+    List<Map> explain(SqlUtils sqlUtils, String sql, boolean analyze) throws SQLException;
+
+    /**
+     * 终止一个连接(或只终止它正在跑的那条语句)。
+     *
+     * @param id 连接 id,就是 {@link #processes} 里那个 Id
+     * @param statementOnly true = 只打断当前语句,连接留着;false = 整个连接断开
+     * @return 里面带 {@code ok}:数据库到底动没动手(id 不存在或者没权限时是 false)
+     */
+    Map<String, Object> kill(SqlUtils sqlUtils, long id, boolean statementOnly) throws SQLException;
+
+    /**
      * 是否支持按 schema 生成 DDL。
      *
      * <p>{@code schema-diff} 和 {@code schema-to-doris} 都依赖 {@code SHOW CREATE TABLE} 这类

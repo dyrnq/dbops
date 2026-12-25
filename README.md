@@ -33,6 +33,8 @@ MySQL 和 PostgreSQL 都能用。方言差异收在 `com.dyrnq.dbops.dialect` �
 | `variables` | ✅ | ✅ | PG 用 `pg_settings` |
 | `info` | ✅ | ✅ | PG 用 `version()` / `current_database()` / `SHOW TIME ZONE` 等 |
 | `process` | ✅ | ✅ | PG 用 `pg_stat_activity`，列名对齐 `SHOW PROCESSLIST` |
+| `kill` | ✅ | ✅ | PG 用 `pg_terminate_backend` / `pg_cancel_backend` |
+| `explain` | ✅ | ✅ | PG 用 `EXPLAIN (FORMAT JSON)` |
 | `bcrypt` | ✅ | ✅ | 与数据库无关 |
 | `version` | ✅ | ✅ | 与数据库无关 |
 | `schema-diff` | ✅ | ❌ | 依赖 `SHOW CREATE TABLE`，PG 没有等价实现 |
@@ -85,6 +87,31 @@ java -jar target/dbops.jar schema-diff --source-schema example --target-schema t
 ```bash
 java -jar target/dbops.jar schema-to-doris --source-schema example --target-schema testdb --type olap
 ```
+
+### kill
+
+杀掉一个连接。连接 id 就是 `process` 列表里的那个 `Id`：
+
+```bash
+java -jar target/dbops.jar process | jq -r '.[] | "\(.Id)\t\(.Info)"'
+java -jar target/dbops.jar kill 12345           # 断掉整个连接
+java -jar target/dbops.jar kill --query 12345   # 只打断它正在跑的那条语句,连接留着
+```
+
+杀掉之前会先看一眼这个 id 是谁（用户、来源地址、在跑什么），一起输出在结果里。
+需要 `PROCESS`（MySQL）或 `pg_signal_backend`（PG）之类的权限。
+
+### explain
+
+看一条 SQL 打算怎么跑：
+
+```bash
+java -jar target/dbops.jar explain --sql "SELECT * FROM t_user WHERE id = 1" | jq
+java -jar target/dbops.jar explain --analyze --sql "SELECT * FROM t_user WHERE id = 1" | jq
+```
+
+`--analyze` 会**真的执行**这条语句，好拿到真实耗时和实际行数。
+MySQL 上写操作会真的生效（PG 里则在事务里跑完回滚），所以拿不准就别加这个参数。
 
 ## development
 

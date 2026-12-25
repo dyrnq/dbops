@@ -73,6 +73,55 @@ public class MySqlDialect implements Dialect {
     }
 
     @Override
+    public List<Map> explain(SqlUtils sqlUtils, String sql, boolean analyze) throws SQLException {
+        if (analyze) {
+            // EXPLAIN ANALYZE 是 8.0.18 才有的,低版本只会报一句看不懂的语法错
+            // 注意:先收进 Object,直接 String.valueOf(queryValue()) 会被推断成 char[]
+            Object raw = sqlUtils.sql("select version()").queryValue();
+            String version = String.valueOf(raw);
+            if (!supportsExplainAnalyze(version)) {
+                throw new SQLException("EXPLAIN ANALYZE 需要 MySQL 8.0.18 以上，当前是 " + version);
+            }
+            // 出来的是一棵 TREE 文本树,不是一行行的执行计划
+            return sqlUtils.sql("EXPLAIN ANALYZE " + sql).queryRowList(Map.class);
+        }
+        return sqlUtils.sql("EXPLAIN " + sql).queryRowList(Map.class);
+    }
+
+    @Override
+    public Map<String, Object> kill(SqlUtils sqlUtils, long id, boolean statementOnly) throws SQLException {
+        // KILL QUERY 只打断当前这条语句,连接留着;KILL CONNECTION 直接断连接
+        String sql = statementOnly ? "KILL QUERY " : "KILL CONNECTION ";
+        sqlUtils.sql(sql + id).update();
+
+        Map<String, Object> result = new LinkedHashMap<>();
+        // MySQL 的 KILL 成功时不带任何返回值,没抛异常就是成了
+        result.put("ok", true);
+        return result;
+    }
+
+    /** EXPLAIN ANALYZE 要 8.0.18 以上 */
+    private boolean supportsExplainAnalyze(String version) {
+        // version 形如 8.0.46 / 8.4.5 / 5.7.44-log
+        String[] parts = version.split("[^0-9]+");
+        try {
+            int major = Integer.parseInt(parts[0]);
+            int minor = parts.length > 1 ? Integer.parseInt(parts[1]) : 0;
+            int patch = parts.length > 2 ? Integer.parseInt(parts[2]) : 0;
+            if (major != 8) {
+                return major > 8;
+            }
+            if (minor != 0) {
+                return minor > 0;
+            }
+            return patch >= 18;
+        } catch (NumberFormatException e) {
+            // 认不出来就当支持,让数据库自己报错
+            return true;
+        }
+    }
+
+    @Override
     public boolean supportsSchemaDdl() {
         return true;
     }

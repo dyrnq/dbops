@@ -1,7 +1,11 @@
 package com.dyrnq.dbops.dialect;
 
+import cn.hutool.json.JSONArray;
+import cn.hutool.json.JSONObject;
+import cn.hutool.json.JSONUtil;
 import com.dyrnq.dbops.Constants;
 import java.sql.SQLException;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -96,6 +100,81 @@ public class PostgreSqlDialect implements Dialect {
                 + "coalesce(extract(epoch from (now() - query_start))::int, 0) AS \"Time\" "
                 + "FROM pg_stat_activity WHERE backend_type = 'client backend';";
         return sqlUtils.sql(sql).queryRowList(Map.class);
+    }
+
+    @Override
+    public List<Map> explain(SqlUtils sqlUtils, String sql, boolean analyze) throws SQLException {
+        // PG 的 EXPLAIN 默认是一行行文本,FORMAT JSON 才有结构
+        // ANALYZE 会真的跑一遍,拿到的是实际耗时(写操作在事务里跑完会回滚)
+        String stmt = analyze ? "EXPLAIN (ANALYZE true, BUFFERS true, FORMAT JSON) " : "EXPLAIN (FORMAT JSON) ";
+        List<Map> rows = sqlUtils.sql(stmt + sql).queryRowList(Map.class);
+        if (rows.isEmpty()) {
+            return new ArrayList<>();
+        }
+
+        // 结果是一行一列,列名 "QUERY PLAN",值是一段 JSON 文本
+        Map row = rows.get(0);
+        Object raw = row.get("QUERY PLAN");
+        if (raw == null) {
+            raw = row.values().isEmpty() ? null : row.values().iterator().next();
+        }
+        if (raw == null) {
+            return new ArrayList<>();
+        }
+
+        String text = String.valueOf(raw);
+        try {
+            List<Map> plan = new ArrayList<>();
+            for (Object item : JSONUtil.parseArray(text)) {
+                Object value = plain(item);
+                if (value instanceof Map) {
+                    plan.add((Map) value);
+                } else {
+                    Map<String, Object> one = new LinkedHashMap<>();
+                    one.put("value", value);
+                    plan.add(one);
+                }
+            }
+            return plan;
+        } catch (Exception e) {
+            // 解析不了就把原文带回去,信息比空结果强
+            Map<String, Object> fallback = new LinkedHashMap<>();
+            fallback.put("QUERY PLAN", text);
+            List<Map> plan = new ArrayList<>();
+            plan.add(fallback);
+            return plan;
+        }
+    }
+
+    @Override
+    public Map<String, Object> kill(SqlUtils sqlUtils, long id, boolean statementOnly) throws SQLException {
+        // pg_cancel_backend 只打断当前语句,连接留着;pg_terminate_backend 直接断连接
+        String fn = statementOnly ? "pg_cancel_backend" : "pg_terminate_backend";
+        Object value = sqlUtils.sql("select " + fn + "(" + id + ")").queryValue();
+
+        Map<String, Object> result = new LinkedHashMap<>();
+        // 返回 false 表示这个 pid 不存在,或者当前用户没权限动它
+        result.put("ok", Boolean.TRUE.equals(value) || "t".equalsIgnoreCase(String.valueOf(value)));
+        return result;
+    }
+
+    /** hutool 的 JSON 对象/数组换成普通的 Map/List,输出时不用再套一层 */
+    private Object plain(Object value) {
+        if (value instanceof JSONObject) {
+            Map<String, Object> map = new LinkedHashMap<>();
+            for (Map.Entry<String, Object> entry : ((JSONObject) value).entrySet()) {
+                map.put(entry.getKey(), plain(entry.getValue()));
+            }
+            return map;
+        }
+        if (value instanceof JSONArray) {
+            List<Object> list = new ArrayList<>();
+            for (Object item : (JSONArray) value) {
+                list.add(plain(item));
+            }
+            return list;
+        }
+        return value;
     }
 
     @Override
