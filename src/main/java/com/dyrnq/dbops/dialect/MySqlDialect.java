@@ -152,6 +152,7 @@ public class MySqlDialect implements Dialect {
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("table", table);
         result.put("schema", db);
+        result.put("comment", tableComment(sqlUtils, db, table));
         result.put("columns", mysqlColumns(rows));
         // 表不存在的话,后面 SHOW INDEX 会直接抛异常;这里先把空索引给出来,
         // 让调用方能给出"表不存在"的提示,而不是一句 SQL 错误
@@ -378,6 +379,16 @@ public class MySqlDialect implements Dialect {
             list.add(col);
         }
         return list;
+    }
+
+    /** 表的注释 */
+    private String tableComment(SqlUtils sqlUtils, String db, String table) throws SQLException {
+        List<Map> rows = Rows.orEmpty(sqlUtils.sql(
+                        "SELECT TABLE_COMMENT FROM information_schema.TABLES WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?",
+                        db,
+                        table)
+                .queryRowList(Map.class));
+        return rows.isEmpty() ? null : Values.cellStr(rows.get(0), "TABLE_COMMENT");
     }
 
     /** SHOW INDEX 一行一个索引的列,这里按索引名合并成一行一个索引 */

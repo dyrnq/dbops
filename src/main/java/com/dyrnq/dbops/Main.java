@@ -30,7 +30,8 @@ import picocli.CommandLine;
             Kill.class,
             Explain.class,
             Desc.class,
-            Ddl.class
+            Ddl.class,
+            Markdown.class
         },
         mixinStandardHelpOptions = true,
         showDefaultValues = true)

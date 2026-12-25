@@ -287,9 +287,18 @@ public class PostgreSqlDialect implements Dialect {
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("table", table);
         result.put("schema", sch);
+        result.put("comment", tableComment(sqlUtils, sch, table));
         result.put("columns", columns);
         result.put("indexes", indexes);
         return result;
+    }
+
+    /** 表的注释 */
+    private String tableComment(SqlUtils sqlUtils, String schema, String table) throws SQLException {
+        Map row = Rows.orEmpty(sqlUtils.sql(PG_TABLE_COMMENT_SQL, schema, table).queryRowList(Map.class)).stream()
+                .findFirst()
+                .orElse(null);
+        return Values.cellStr(row, "comment");
     }
 
     @Override
@@ -305,11 +314,7 @@ public class PostgreSqlDialect implements Dialect {
                 Rows.orEmpty(sqlUtils.sql(PG_CONSTRAINTS_SQL, sch, table).queryRowList(Map.class));
         List<Map> indexes =
                 Rows.orEmpty(sqlUtils.sql(PG_LOOSE_INDEXES_SQL, sch, table).queryRowList(Map.class));
-        String tableComment = Values.cellStr(
-                Rows.orEmpty(sqlUtils.sql(PG_TABLE_COMMENT_SQL, sch, table).queryRowList(Map.class)).stream()
-                        .findFirst()
-                        .orElse(null),
-                "comment");
+        String tableComment = tableComment(sqlUtils, sch, table);
 
         List<String> parts = new ArrayList<>();
         for (Map<String, Object> column : pgColumns(columnRows)) {

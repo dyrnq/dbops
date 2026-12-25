@@ -395,6 +395,44 @@ assert "ddl 支持 PostgreSQL 数据源" 'CREATE TABLE' ddl --ds pg "${PG_TABLE}
 assert "ddl 在 PostgreSQL 上带出主键约束" 'PRIMARY KEY' ddl --ds pg "${PG_TABLE}"
 assert_fails "ddl 遇到不存在的表要报错" '不存在' ddl nosuchtable
 
+step "markdown —— 把库导成 Markdown 文档"
+assert "markdown 能给出表头" '\| 序号 \| 名称 \| 描述 \| 类型 \| 键 \| 为空 \| 额外 \| 默认值 \|' markdown
+assert "markdown 能带上表名" "#### [0-9]+、 ${TABLE_A}\$" markdown
+assert "markdown 能带上字段名" '\| 1 \| `id`' markdown
+assert "markdown 能带上表注释" 'user table' markdown
+assert "markdown 能带上索引" 'PRIMARY' markdown
+# 不给 -t 就是这个库的所有表
+md_all="$(run_dbops markdown 2>&1)"
+if [ "$(grep -c '^#### ' <<<"${md_all}" || true)" -eq 2 ] &&
+  grep -qE "^#### [0-9]+、 ${TABLE_A}\$" <<<"${md_all}" &&
+  grep -qE "^#### [0-9]+、 ${TABLE_A2}\$" <<<"${md_all}"; then
+  ok "markdown 不给 -t 就是这个库的所有表"
+else
+  fail "markdown 不给 -t 的时候表不全"
+  echo "${md_all}" | tail -10
+fi
+# -t 是逗号分隔的正则,只挑匹上的表
+md_pick="$(run_dbops markdown -t "${TABLE_A}" 2>&1)"
+if [ "$(grep -c '^#### ' <<<"${md_pick}" || true)" -eq 1 ] &&
+  grep -qE "^#### [0-9]+、 ${TABLE_A}\$" <<<"${md_pick}"; then
+  ok "markdown -t 能挑表"
+else
+  fail "markdown -t 挑表不对"
+  echo "${md_pick}" | tail -10
+fi
+assert "markdown -l en 换表头" '\| SN \| Name \| Description \| Type \| Key \| Is Null \| Extra \| Default value \|' \
+  markdown -l en
+assert "markdown 支持 PostgreSQL 数据源" "#### [0-9]+、 ${PG_TABLE}\$" markdown --ds pg --schema public
+assert_fails "markdown 遇到不支持的语言要报错" 'is not supported yet' markdown -l jp
+# -o 写到文件里
+markdown_out="${WORK_DIR}/schema.md"
+if run_dbops markdown -t "${TABLE_A}" -o "${markdown_out}" >/dev/null 2>&1 &&
+  grep -qE "^#### [0-9]+、 ${TABLE_A}\$" "${markdown_out}"; then
+  ok "markdown -o 能写到文件里"
+else
+  fail "markdown -o 没写成文件"
+fi
+
 step "导出来的建表语句真能建出表"
 # 建表语句不是"看着像",得真能执行。
 # 换个地方建一遍 —— MySQL 换个库,PostgreSQL 换个 schema —— 免得和原来的表撞名字。
