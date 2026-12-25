@@ -66,6 +66,7 @@ TABLE_A="t_user"
 TABLE_A2="t_role"
 TABLE_B="t_item"
 PG_SCHEMA="public"
+PG_SCHEMA_B="${PG_SCHEMA_B:-dbops_e2e_pg_b}"
 PG_TABLE="pg_e2e_t"
 
 FAILED=0
@@ -149,7 +150,7 @@ assert() {
     return
   fi
   dump "${label}" "${out}"
-  if [ -n "${expect}" ] && ! echo "${out}" | grep -qE "${expect}"; then
+  if [ -n "${expect}" ] && ! grep -qE "${expect}" <<<"${out}"; then
     fail "${label}: 输出里找不到 /${expect}/"
     echo "${out}" | tail -10
     return
@@ -175,7 +176,7 @@ assert_fails() {
     echo "${out}" | tail -10
     return
   fi
-  if [ -n "${expect}" ] && ! echo "${out}" | grep -qE "${expect}"; then
+  if [ -n "${expect}" ] && ! grep -qE "${expect}" <<<"${out}"; then
     fail "${label}: 报错信息里找不到 /${expect}/"
     echo "${out}" | tail -10
     return
@@ -273,6 +274,13 @@ CREATE TABLE IF NOT EXISTS ${TABLE_B}(id BIGINT PRIMARY KEY AUTO_INCREMENT, sku 
 " >/dev/null
 psql_exec -c \
   "CREATE TABLE IF NOT EXISTS ${PG_TABLE}(id INT PRIMARY KEY, note TEXT);" >/dev/null
+# PostgreSQL 上要比两个 schema,再准备一个:里面有只在目标库才有的表,
+# 还有一个和源库同名但字段不一样的表(多一个字段、少一个字段、类型也不一样)
+psql_exec -c \
+  "CREATE SCHEMA IF NOT EXISTS ${PG_SCHEMA_B};
+   CREATE TABLE IF NOT EXISTS ${PG_SCHEMA_B}.pg_e2e_item(id INT PRIMARY KEY, sku VARCHAR(32) NOT NULL);
+   CREATE TABLE IF NOT EXISTS ${PG_SCHEMA_B}.pg_e2e_cols(id INT PRIMARY KEY, note TEXT, extra_col INT);
+   CREATE TABLE IF NOT EXISTS ${PG_SCHEMA}.pg_e2e_cols(id INT PRIMARY KEY, note VARCHAR(64), extra_col2 INT);" >/dev/null
 ok "schema ${SCHEMA_A}/${SCHEMA_B} 和表已就位"
 
 step "生成 config.yaml"
@@ -382,7 +390,7 @@ assert_fails "desc 遇到不存在的表要报错" '不存在' desc nosuchtable
 step "ddl —— 建表语句"
 assert "ddl 能给出建表语句" 'CREATE TABLE' ddl "${TABLE_A}"
 assert "ddl 能带上表名" "\`${TABLE_A}\`" ddl "${TABLE_A}"
-assert "ddl 能带上字段名" '\`id\`' ddl "${TABLE_A}"
+assert "ddl 能带上字段名" '`id`' ddl "${TABLE_A}"
 assert "ddl 支持 PostgreSQL 数据源" 'CREATE TABLE' ddl --ds pg "${PG_TABLE}"
 assert "ddl 在 PostgreSQL 上带出主键约束" 'PRIMARY KEY' ddl --ds pg "${PG_TABLE}"
 assert_fails "ddl 遇到不存在的表要报错" '不存在' ddl nosuchtable
@@ -489,6 +497,19 @@ assert "schema-diff 能看出只在源库的表" "CREATE TABLE \`${TABLE_A}\`" \
 assert "schema-diff --drop 能看出只在目标库的表" "DROP TABLE \`${TABLE_B}\`" \
   schema-diff -S default -T target --source "${SCHEMA_A}" --target "${SCHEMA_B}" --drop
 
+step "schema-diff —— PostgreSQL 上的表级比对"
+assert "schema-diff 在 PostgreSQL 上能看出只在源 schema 的表" "CREATE TABLE \"${PG_SCHEMA}\"\.\"${PG_TABLE}\"" \
+  schema-diff -S pg -T pg --source "${PG_SCHEMA}" --target "${PG_SCHEMA_B}"
+assert "schema-diff 在 PostgreSQL 上 --drop 能看出只在目标 schema 的表" \
+  "DROP TABLE \"${PG_SCHEMA_B}\"\.\"pg_e2e_item\"" \
+  schema-diff -S pg -T pg --source "${PG_SCHEMA}" --target "${PG_SCHEMA_B}" --drop
+assert "schema-diff 在 PostgreSQL 上能看出多出来的字段" "DROP COLUMN \"extra_col\"" \
+  schema-diff -S pg -T pg --source "${PG_SCHEMA}" --target "${PG_SCHEMA_B}"
+assert "schema-diff 在 PostgreSQL 上能看出少掉的字段" "ADD COLUMN \"extra_col2\"" \
+  schema-diff -S pg -T pg --source "${PG_SCHEMA}" --target "${PG_SCHEMA_B}"
+assert "schema-diff 在 PostgreSQL 上能看出类型不一样的字段" "ALTER COLUMN \"note\" TYPE" \
+  schema-diff -S pg -T pg --source "${PG_SCHEMA}" --target "${PG_SCHEMA_B}"
+
 step "schema-to-doris —— 转成 Doris 建表语句"
 assert "schema-to-doris 能生成 OLAP 表" "ENGINE=OLAP" \
   schema-to-doris -S default --source "${SCHEMA_A}" -t olap
@@ -496,8 +517,8 @@ assert "schema-to-doris 能生成 JDBC CATALOG" "CREATE CATALOG" \
   schema-to-doris -S default --source "${SCHEMA_A}" -t jdbc_catalog
 
 step "PostgreSQL 上没有等价实现的命令 —— 给出明确提示"
-assert_fails "schema-diff 在 PostgreSQL 上明确提示只支持 MySQL" \
-  'schema-diff 目前只支持 MySQL' schema-diff -S pg -T pg
+assert_fails "schema-diff 比视图时明确提示只支持 MySQL" \
+  'schema-diff --type view 目前只支持 MySQL' schema-diff -S pg -T pg --type view
 assert_fails "schema-to-doris 在 PostgreSQL 上明确提示只支持 MySQL" \
   'schema-to-doris 目前只支持 MySQL' schema-to-doris -S pg
 

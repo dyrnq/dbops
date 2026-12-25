@@ -142,7 +142,8 @@ public class MySqlDialect implements Dialect {
         }
 
         List<Map> rows = Rows.orEmpty(sqlUtils.sql(
-                        "SELECT COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE, COLUMN_DEFAULT, EXTRA, COLUMN_KEY, COLUMN_COMMENT "
+                        "SELECT COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE, COLUMN_DEFAULT, EXTRA, COLUMN_KEY, COLUMN_COMMENT, "
+                                + "CHARACTER_SET_NAME, COLLATION_NAME "
                                 + "FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? ORDER BY ORDINAL_POSITION",
                         db,
                         table)
@@ -183,6 +184,183 @@ public class MySqlDialect implements Dialect {
         return ddl == null ? "" : ddl;
     }
 
+    @Override
+    public List<String> tableNames(SqlUtils sqlUtils, String schema) throws SQLException {
+        String db = schema == null || schema.isBlank() ? currentDatabase(sqlUtils) : schema;
+        if (db == null || db.isBlank()) {
+            throw new SQLException("当前连接没有选中数据库:请在连接串里指定库名,或者用 --schema 指定");
+        }
+        List<Map> rows = Rows.orEmpty(sqlUtils.sql(
+                        "SELECT TABLE_NAME FROM information_schema.TABLES "
+                                + "WHERE TABLE_SCHEMA = ? AND TABLE_TYPE = 'BASE TABLE' ORDER BY TABLE_NAME",
+                        db)
+                .queryRowList(Map.class));
+        List<String> names = new ArrayList<>();
+        for (Map row : rows) {
+            String name = Values.cellStr(row, "TABLE_NAME");
+            if (name != null) {
+                names.add(name);
+            }
+        }
+        return names;
+    }
+
+    @Override
+    public String currentSchema(SqlUtils sqlUtils) throws SQLException {
+        return currentDatabase(sqlUtils);
+    }
+
+    @Override
+    public boolean schemaExists(SqlUtils sqlUtils, String schema) throws SQLException {
+        List<Map> rows = Rows.orEmpty(
+                sqlUtils.sql("SELECT SCHEMA_NAME FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = ?", schema)
+                        .queryRowList(Map.class));
+        return !rows.isEmpty();
+    }
+
+    @Override
+    public String quote(String ident) {
+        return quoted(ident);
+    }
+
+    @Override
+    public String columnDefinition(Map<String, Object> column) {
+        String name = Values.cellStr(column, "name");
+        String type = Values.cellStr(column, "type");
+        if (type == null || type.isEmpty()) {
+            throw new IllegalArgumentException("字段 " + name + " 没有类型信息,生成不了列定义");
+        }
+
+        StringBuilder sb = new StringBuilder();
+        sb.append(quoted(name)).append(" ").append(type);
+
+        // 字符集和排序规则是类型的一部分,得紧跟在类型后面
+        String charset = Values.cellStr(column, "charset");
+        if (charset != null && !charset.isEmpty()) {
+            sb.append(" CHARACTER SET ").append(charset);
+            String collation = Values.cellStr(column, "collation");
+            if (collation != null && !collation.isEmpty()) {
+                sb.append(" COLLATE ").append(collation);
+            }
+        }
+
+        sb.append("NO".equalsIgnoreCase(Values.cellStr(column, "nullable")) ? " NOT NULL" : " NULL");
+
+        String defaultValue = Values.cellStr(column, "default");
+        if (defaultValue != null) {
+            String literal = mysqlDefault(defaultValue);
+            if (literal != null) {
+                sb.append(" DEFAULT ").append(literal);
+            }
+        }
+
+        String extra = mysqlExtra(Values.cellStr(column, "extra"));
+        if (extra != null) {
+            sb.append(" ").append(extra);
+        }
+
+        String comment = Values.cellStr(column, "comment");
+        if (comment != null && !comment.isEmpty()) {
+            sb.append(" COMMENT '").append(comment.replace("'", "''")).append("'");
+        }
+        return sb.toString();
+    }
+
+    @Override
+    public String addColumn(String schema, String table, Map<String, Object> column) {
+        // 语句里不带库名:执行的时候连的是哪个库就是哪个库
+        return "ALTER TABLE " + quoted(table) + " ADD COLUMN " + columnDefinition(column);
+    }
+
+    @Override
+    public String dropColumn(String schema, String table, String column) {
+        return "ALTER TABLE " + quoted(table) + " DROP COLUMN " + quoted(column);
+    }
+
+    @Override
+    public List<String> alterColumn(
+            String schema, String table, String column, Map<String, Object> current, Map<String, Object> desired) {
+        List<String> statements = new ArrayList<>();
+        // MySQL 一条 MODIFY COLUMN 能把类型、可空、默认值、注释一起改掉
+        statements.add("ALTER TABLE " + quoted(table) + " MODIFY COLUMN " + columnDefinition(desired));
+        return statements;
+    }
+
+    @Override
+    public String dropTable(String schema, String table) {
+        return "DROP TABLE " + quoted(table);
+    }
+
+    /**
+     * 默认值怎么写进 DDL。
+     *
+     * <p>information_schema 里的 COLUMN_DEFAULT 是"值"不是语句:字符串不带引号,
+     * 数字原样保留,函数调用(8.0 里存成 {@code (now())} 这种形式)原样带出去,
+     * 其余的按字符串加引号。
+     */
+    private String mysqlDefault(String value) {
+        if (value == null) {
+            return null;
+        }
+        String v = value.trim();
+        if (v.isEmpty()) {
+            return null;
+        }
+        if ("NULL".equalsIgnoreCase(v)) {
+            return "NULL";
+        }
+        // 表达式默认值
+        if (v.startsWith("(") && v.endsWith(")")) {
+            return v;
+        }
+        // 函数调用,原样带出去
+        if (v.matches("(?i)^[a-z_][a-z0-9_]*\\s*\\(.*\\)$")) {
+            return v;
+        }
+        if ("CURRENT_TIMESTAMP".equalsIgnoreCase(v)
+                || "CURRENT_DATE".equalsIgnoreCase(v)
+                || "CURRENT_TIME".equalsIgnoreCase(v)) {
+            return v;
+        }
+        // 数字
+        if (v.matches("-?\\d+(\\.\\d+)?")) {
+            return v;
+        }
+        return "'" + v.replace("'", "''") + "'";
+    }
+
+    /**
+     * EXTRA 里哪些能写进 DDL。
+     *
+     * <p>EXTRA 的取值有 {@code auto_increment}、{@code on update CURRENT_TIMESTAMP}、
+     * {@code DEFAULT_GENERATED on update CURRENT_TIMESTAMP}、{@code VIRTUAL GENERATED} 这些。
+     * 前两种能直接写进建表语句;生成列的表达式这里拿不到,只能跳过。
+     */
+    private String mysqlExtra(String extra) {
+        if (extra == null) {
+            return null;
+        }
+        String v = extra.trim();
+        if (v.isEmpty()) {
+            return null;
+        }
+        StringBuilder sb = new StringBuilder();
+        if (v.toLowerCase().contains("auto_increment")) {
+            sb.append("AUTO_INCREMENT");
+        }
+        int idx = v.toLowerCase().indexOf("on update ");
+        if (idx >= 0) {
+            String timestamp = v.substring(idx + "on update ".length()).trim();
+            if (!timestamp.isEmpty()) {
+                if (sb.length() > 0) {
+                    sb.append(" ");
+                }
+                sb.append("ON UPDATE ").append(timestamp);
+            }
+        }
+        return sb.length() == 0 ? null : sb.toString();
+    }
+
     /** information_schema 的字段行,统一成和 PG 一样的形状 */
     private List<Map<String, Object>> mysqlColumns(List<Map> rows) {
         List<Map<String, Object>> list = new ArrayList<>();
@@ -195,6 +373,8 @@ public class MySqlDialect implements Dialect {
             col.put("extra", Values.cell(row, "EXTRA"));
             col.put("key", Values.cell(row, "COLUMN_KEY"));
             col.put("comment", Values.cell(row, "COLUMN_COMMENT"));
+            col.put("charset", Values.cell(row, "CHARACTER_SET_NAME"));
+            col.put("collation", Values.cell(row, "COLLATION_NAME"));
             list.add(col);
         }
         return list;

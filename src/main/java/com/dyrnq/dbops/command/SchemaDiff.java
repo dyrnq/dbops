@@ -3,6 +3,7 @@ package com.dyrnq.dbops.command;
 import com.dyrnq.dbops.dialect.Dialect;
 import com.dyrnq.dbops.dialect.Dialects;
 import com.dyrnq.dbops.utils.Datasources;
+import com.dyrnq.dbops.utils.Values;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import java.util.*;
@@ -22,6 +23,15 @@ import picocli.CommandLine;
         description = "SchemaDiff")
 public class SchemaDiff implements Callable<Integer> {
     private static final Logger log = LoggerFactory.getLogger(SchemaDiff.class);
+
+    /**
+     * 比字段时看的属性。
+     *
+     * <p>这几个都是列定义能表达的,不一样的时候才需要生成 ALTER 语句。
+     * 主键/唯一索引不在里面 —— 它们靠约束,ALTER COLUMN 改不了,单独在注释里提一句。
+     */
+    private static final List<String> COLUMN_PROPERTIES =
+            Arrays.asList("type", "nullable", "default", "extra", "comment");
 
     @CommandLine.Option(
             names = {"-source-ds", "--source-ds", "-S"},
@@ -71,23 +81,15 @@ public class SchemaDiff implements Callable<Integer> {
             SqlUtils sourceSqlUtils = Datasources.ofName(sourceDatasource);
             SqlUtils targetSqlUtils = Datasources.ofName(targetDatasource);
 
-            // schema-diff 依赖 SHOW CREATE TABLE / information_schema 的 MySQL 列定义,
-            // PostgreSQL 没有等价实现,这里直接说明,而不是抛一堆看不懂的 SQL 错误
             Dialect sourceDialect = Dialects.of(sourceSqlUtils);
             Dialect targetDialect = Dialects.of(targetSqlUtils);
-            if (!sourceDialect.supportsSchemaDdl() || !targetDialect.supportsSchemaDdl()) {
-                System.err.println("schema-diff 目前只支持 MySQL,源数据源 " + sourceDatasource + " 是 " + sourceDialect.name()
-                        + ",目标数据源 " + targetDatasource + " 是 " + targetDialect.name()
-                        + ";PostgreSQL 没有 SHOW CREATE TABLE 的等价实现。");
-                return 1;
-            }
 
             // If sourceSchema or targetSchema is empty, get the default schema from the datasource
             String sourceSchema = this.sourceSchema;
             String targetSchema = this.targetSchema;
 
             if (sourceSchema == null || sourceSchema.isEmpty()) {
-                sourceSchema = getDatabaseName(sourceSqlUtils);
+                sourceSchema = sourceDialect.currentSchema(sourceSqlUtils);
                 if (sourceSchema == null || sourceSchema.isEmpty()) {
                     throw new IllegalArgumentException(
                             "Source schema is not specified and cannot be determined from the datasource");
@@ -95,7 +97,7 @@ public class SchemaDiff implements Callable<Integer> {
             }
 
             if (targetSchema == null || targetSchema.isEmpty()) {
-                targetSchema = getDatabaseName(targetSqlUtils);
+                targetSchema = targetDialect.currentSchema(targetSqlUtils);
                 if (targetSchema == null || targetSchema.isEmpty()) {
                     throw new IllegalArgumentException(
                             "Target schema is not specified and cannot be determined from the datasource");
@@ -103,29 +105,42 @@ public class SchemaDiff implements Callable<Integer> {
             }
 
             // Check if schemas exist
-            if (!schemaExists(sourceSqlUtils, sourceSchema)) {
+            if (!sourceDialect.schemaExists(sourceSqlUtils, sourceSchema)) {
                 throw new IllegalArgumentException("Source schema '" + sourceSchema + "' does not exist");
             }
 
-            if (!schemaExists(targetSqlUtils, targetSchema)) {
+            if (!targetDialect.schemaExists(targetSqlUtils, targetSchema)) {
                 throw new IllegalArgumentException("Target schema '" + targetSchema + "' does not exist");
             }
 
             switch (type.toLowerCase()) {
                 case "table":
+                    // 表级别的比对两个方言都能做
                     compareTables(sourceSqlUtils, targetSqlUtils, sourceSchema, targetSchema);
                     break;
                 case "view":
+                    if (!requireMySql("view", sourceDialect, targetDialect)) {
+                        return 1;
+                    }
                     compareViews(sourceSqlUtils, targetSqlUtils, sourceSchema, targetSchema);
                     break;
                 case "procedure":
                 case "function":
+                    if (!requireMySql(type, sourceDialect, targetDialect)) {
+                        return 1;
+                    }
                     compareRoutines(sourceSqlUtils, targetSqlUtils, sourceSchema, targetSchema);
                     break;
                 case "trigger":
+                    if (!requireMySql("trigger", sourceDialect, targetDialect)) {
+                        return 1;
+                    }
                     compareTriggers(sourceSqlUtils, targetSqlUtils, sourceSchema, targetSchema);
                     break;
                 case "event":
+                    if (!requireMySql("event", sourceDialect, targetDialect)) {
+                        return 1;
+                    }
                     compareEvents(sourceSqlUtils, targetSqlUtils, sourceSchema, targetSchema);
                     break;
                 default:
@@ -141,306 +156,247 @@ public class SchemaDiff implements Callable<Integer> {
         }
     }
 
+    /**
+     * 视图、存储过程、函数、触发器、事件只有 MySQL 有 SHOW CREATE 的等价实现。
+     *
+     * @return true = 可以比;false = 已经打印了提示,调用方该退出
+     */
+    private boolean requireMySql(String type, Dialect sourceDialect, Dialect targetDialect) {
+        if (sourceDialect.supportsSchemaDdl() && targetDialect.supportsSchemaDdl()) {
+            return true;
+        }
+        System.err.println("schema-diff --type " + type + " 目前只支持 MySQL,源数据源 " + sourceDatasource + " 是 "
+                + sourceDialect.name() + ",目标数据源 " + targetDatasource + " 是 " + targetDialect.name()
+                + ";PostgreSQL 没有 SHOW CREATE 这类语句的等价实现。");
+        return false;
+    }
+
     private void compareTables(
             SqlUtils sourceSqlUtils, SqlUtils targetSqlUtils, String sourceSchema, String targetSchema)
             throws Exception {
-        log.info("Comparing tables between source schema: {} and target schema: {}", sourceSchema, targetSchema);
+        Dialect sourceDialect = Dialects.of(sourceSqlUtils);
+        Dialect targetDialect = Dialects.of(targetSqlUtils);
 
-        // Get tables from source
-        List<Map<String, String>> sourceTables = getTables(sourceSqlUtils, sourceSchema);
-        Set<String> sourceTableNames =
-                sourceTables.stream().map(table -> table.get("TABLE_NAME")).collect(Collectors.toSet());
+        Set<String> sourceTables = new LinkedHashSet<>(sourceDialect.tableNames(sourceSqlUtils, sourceSchema));
+        Set<String> targetTables = new LinkedHashSet<>(targetDialect.tableNames(targetSqlUtils, targetSchema));
 
-        log.info("Source tables count: {}", sourceTableNames.size());
-
-        // Get tables from target
-        List<Map<String, String>> targetTables = getTables(targetSqlUtils, targetSchema);
-        Set<String> targetTableNames =
-                targetTables.stream().map(table -> table.get("TABLE_NAME")).collect(Collectors.toSet());
-
-        log.info("Target tables count: {}", targetTableNames.size());
+        log.info("Source tables count: {}, target tables count: {}", sourceTables.size(), targetTables.size());
 
         // Find differences
-        Set<String> onlyInSource = new HashSet<>(sourceTableNames);
-        onlyInSource.removeAll(targetTableNames);
+        Set<String> onlyInSource = new LinkedHashSet<>(sourceTables);
+        onlyInSource.removeAll(targetTables);
 
-        Set<String> onlyInTarget = new HashSet<>(targetTableNames);
-        onlyInTarget.removeAll(sourceTableNames);
+        Set<String> onlyInTarget = new LinkedHashSet<>(targetTables);
+        onlyInTarget.removeAll(sourceTables);
 
-        Set<String> inBoth = new HashSet<>(sourceTableNames);
-        inBoth.retainAll(targetTableNames);
+        Set<String> inBoth = new LinkedHashSet<>(sourceTables);
+        inBoth.retainAll(targetTables);
 
-        log.info("Tables only in source count: {}", onlyInSource.size());
-        log.info("Tables only in target count: {}", onlyInTarget.size());
-        log.info("Tables in both count: {}", inBoth.size());
+        log.info(
+                "Tables only in source count: {}, only in target count: {}, in both count: {}",
+                onlyInSource.size(),
+                onlyInTarget.size(),
+                inBoth.size());
 
-        // For JSON format, collect all SQL statements in a single list
-        List<String> allSqlStatements = new ArrayList<>();
+        List<Block> blocks = new ArrayList<>();
 
-        // Output results in text format
-        if ("text".equals(format)) {
-            // Handle tables only in source - generate CREATE statements
-            if (!onlyInSource.isEmpty()) {
-                log.info("=== Tables only in source ({}) ===", sourceSchema);
-                for (String tableName : onlyInSource) {
-                    String createStatement = getCreateTableStatement(sourceSqlUtils, sourceSchema, tableName);
-                    System.out.println(createStatement + ";");
-                    System.out.println();
+        // 只在源库的表 -> 建表语句
+        for (String table : onlyInSource) {
+            Block block = new Block();
+            block.statements.add(withSemicolon(sourceDialect.ddl(sourceSqlUtils, sourceSchema, table)));
+            blocks.add(block);
+        }
+
+        // 只在目标库的表 -> 删表语句
+        if (!onlyInTarget.isEmpty()) {
+            if (includeDrop) {
+                Block block = new Block();
+                for (String table : onlyInTarget) {
+                    block.statements.add(withSemicolon(targetDialect.dropTable(targetSchema, table)));
                 }
+                blocks.add(block);
+            } else {
+                log.info("(Drop statements not included. Use --drop to include them.)");
             }
+        }
 
-            // Handle tables only in target - generate DROP statements if enabled
-            if (!onlyInTarget.isEmpty()) {
-                log.info("=== Tables only in target ({}) ===", targetSchema);
-                if (includeDrop) {
-                    for (String tableName : onlyInTarget) {
-                        System.out.println("DROP TABLE `" + tableName + "`;");
-                    }
-                } else {
-                    log.info("(Drop statements not included. Use --drop to include them.)");
+        // 两边都有的表 -> 比字段
+        for (String table : inBoth) {
+            Block block = diffTable(
+                    sourceDialect, targetDialect, sourceSqlUtils, targetSqlUtils, sourceSchema, targetSchema, table);
+            if (block != null) {
+                blocks.add(block);
+            }
+        }
+
+        if ("text".equals(format)) {
+            for (Block block : blocks) {
+                for (String comment : block.comments) {
+                    System.out.println(comment);
+                }
+                for (String statement : block.statements) {
+                    System.out.println(statement);
                 }
                 System.out.println();
             }
-
-            // For tables in both, compare columns and generate ALTER statements
-            if (!inBoth.isEmpty()) {
-                log.info("Found {} tables in both schemas", inBoth.size());
-                boolean hasDifferences = false;
-                for (String tableName : inBoth) {
-                    List<Map<String, String>> sourceColumns = getColumns(sourceSqlUtils, sourceSchema, tableName);
-                    List<Map<String, String>> targetColumns = getColumns(targetSqlUtils, targetSchema, tableName);
-
-                    // Create maps with column name as key for easier comparison
-                    Map<String, Map<String, String>> sourceColumnMap = new HashMap<>();
-                    Map<String, Map<String, String>> targetColumnMap = new HashMap<>();
-
-                    for (Map<String, String> col : sourceColumns) {
-                        sourceColumnMap.put(col.get("COLUMN_NAME"), col);
-                    }
-
-                    for (Map<String, String> col : targetColumns) {
-                        targetColumnMap.put(col.get("COLUMN_NAME"), col);
-                    }
-
-                    Set<String> sourceColumnNames = sourceColumnMap.keySet();
-                    Set<String> targetColumnNames = targetColumnMap.keySet();
-
-                    Set<String> colsOnlyInSource = new HashSet<>(sourceColumnNames);
-                    colsOnlyInSource.removeAll(targetColumnNames);
-
-                    Set<String> colsOnlyInTarget = new HashSet<>(targetColumnNames);
-                    colsOnlyInTarget.removeAll(sourceColumnNames);
-
-                    // Check for column differences (same column name but different properties)
-                    Map<String, Object> columnPropertyDiffs = new HashMap<>();
-                    Set<String> commonColumns = new HashSet<>(sourceColumnNames);
-                    commonColumns.retainAll(targetColumnNames);
-
-                    for (String columnName : commonColumns) {
-                        Map<String, String> sourceCol = sourceColumnMap.get(columnName);
-                        Map<String, String> targetCol = targetColumnMap.get(columnName);
-
-                        Map<String, Object> diffDetails = new HashMap<>();
-                        boolean hasDiff = false;
-
-                        // Compare all properties
-                        String[] properties = {
-                            "DATA_TYPE", "IS_NULLABLE", "COLUMN_DEFAULT",
-                            "CHARACTER_SET_NAME", "COLLATION_NAME", "COLUMN_TYPE",
-                            "EXTRA", "COLUMN_KEY", "COLUMN_COMMENT"
-                        };
-
-                        for (String property : properties) {
-                            String sourceValue = sourceCol.get(property);
-                            String targetValue = targetCol.get(property);
-                            if (!Objects.equals(sourceValue, targetValue)) {
-                                diffDetails.put(property, Map.of("source", sourceValue, "target", targetValue));
-                                hasDiff = true;
-                            }
-                        }
-
-                        if (hasDiff) {
-                            columnPropertyDiffs.put(columnName, diffDetails);
-                        }
-                    }
-
-                    // Generate ALTER statements if there are differences
-                    if (!colsOnlyInSource.isEmpty() || !colsOnlyInTarget.isEmpty() || !columnPropertyDiffs.isEmpty()) {
-                        if (!hasDifferences) {
-                            hasDifferences = true;
-                            log.info("=== Tables in both schemas with differences ===");
-                        }
-                        System.out.println("-- Differences for table: " + tableName);
-
-                        // Columns only in source - ADD COLUMN statements
-                        if (!colsOnlyInSource.isEmpty()) {
-                            log.info("Columns only in source schema:");
-                            for (String columnName : colsOnlyInSource) {
-                                Map<String, String> col = sourceColumnMap.get(columnName);
-                                String columnDefinition = getColumnDefinition(col);
-                                System.out.println(
-                                        "ALTER TABLE `" + tableName + "` ADD COLUMN " + columnDefinition + ";");
-                            }
-                        }
-
-                        // Columns only in target - DROP COLUMN statements
-                        if (!colsOnlyInTarget.isEmpty()) {
-                            log.info("Columns only in target schema:");
-                            for (String columnName : colsOnlyInTarget) {
-                                System.out.println("ALTER TABLE `" + tableName + "` DROP COLUMN `" + columnName + "`;");
-                            }
-                        }
-
-                        // Column property differences - MODIFY COLUMN statements
-                        if (!columnPropertyDiffs.isEmpty()) {
-                            log.info("Columns with property differences:");
-                            for (Map.Entry<String, Object> entry : columnPropertyDiffs.entrySet()) {
-                                String columnName = entry.getKey();
-                                Map<String, String> sourceCol = sourceColumnMap.get(columnName);
-                                String columnDefinition = getColumnDefinition(sourceCol);
-                                System.out.println(
-                                        "ALTER TABLE `" + tableName + "` MODIFY COLUMN " + columnDefinition + ";");
-                            }
-                        }
-                        System.out.println();
-                    } else {
-                        log.info("No column differences found for table: {}", tableName);
-                    }
-                }
-
-                if (!hasDifferences) {
-                    log.info("=== No column differences found in common tables ===");
-                }
-            } else {
-                log.info("=== No common tables found between source and target schemas ===");
-            }
-
-            // Summary when there are no differences at all
-            if (onlyInSource.isEmpty() && onlyInTarget.isEmpty() && inBoth.isEmpty()) {
-                log.info("=== No tables found in either source or target schemas ===");
-            }
         } else {
-            // JSON format - return array of SQL statements directly
-            // Handle tables only in source - generate CREATE statements
-            if (!onlyInSource.isEmpty()) {
-                for (String tableName : onlyInSource) {
-                    String createStatement = getCreateTableStatement(sourceSqlUtils, sourceSchema, tableName);
-                    allSqlStatements.add(createStatement + ";");
-                }
+            // JSON 模式只收能执行的语句,注释不进 JSON
+            List<String> statements = new ArrayList<>();
+            for (Block block : blocks) {
+                statements.addAll(block.statements);
             }
-
-            // Handle tables only in target - generate DROP statements if enabled
-            if (!onlyInTarget.isEmpty()) {
-                if (includeDrop) {
-                    for (String tableName : onlyInTarget) {
-                        allSqlStatements.add("DROP TABLE `" + tableName + "`;");
-                    }
-                }
-            }
-
-            // For tables in both, compare columns and generate ALTER statements
-            if (!inBoth.isEmpty()) {
-                for (String tableName : inBoth) {
-                    List<Map<String, String>> sourceColumns = getColumns(sourceSqlUtils, sourceSchema, tableName);
-                    List<Map<String, String>> targetColumns = getColumns(targetSqlUtils, targetSchema, tableName);
-
-                    // Create maps with column name as key for easier comparison
-                    Map<String, Map<String, String>> sourceColumnMap = new HashMap<>();
-                    Map<String, Map<String, String>> targetColumnMap = new HashMap<>();
-
-                    for (Map<String, String> col : sourceColumns) {
-                        sourceColumnMap.put(col.get("COLUMN_NAME"), col);
-                    }
-
-                    for (Map<String, String> col : targetColumns) {
-                        targetColumnMap.put(col.get("COLUMN_NAME"), col);
-                    }
-
-                    Set<String> sourceColumnNames = sourceColumnMap.keySet();
-                    Set<String> targetColumnNames = targetColumnMap.keySet();
-
-                    Set<String> colsOnlyInSource = new HashSet<>(sourceColumnNames);
-                    colsOnlyInSource.removeAll(targetColumnNames);
-
-                    Set<String> colsOnlyInTarget = new HashSet<>(targetColumnNames);
-                    colsOnlyInTarget.removeAll(sourceColumnNames);
-
-                    // Check for column differences (same column name but different properties)
-                    Map<String, Object> columnPropertyDiffs = new HashMap<>();
-                    Set<String> commonColumns = new HashSet<>(sourceColumnNames);
-                    commonColumns.retainAll(targetColumnNames);
-
-                    for (String columnName : commonColumns) {
-                        Map<String, String> sourceCol = sourceColumnMap.get(columnName);
-                        Map<String, String> targetCol = targetColumnMap.get(columnName);
-
-                        Map<String, Object> diffDetails = new HashMap<>();
-                        boolean hasDiff = false;
-
-                        // Compare all properties
-                        String[] properties = {
-                            "DATA_TYPE", "IS_NULLABLE", "COLUMN_DEFAULT",
-                            "CHARACTER_SET_NAME", "COLLATION_NAME", "COLUMN_TYPE",
-                            "EXTRA", "COLUMN_KEY", "COLUMN_COMMENT"
-                        };
-
-                        for (String property : properties) {
-                            String sourceValue = sourceCol.get(property);
-                            String targetValue = targetCol.get(property);
-                            if (!Objects.equals(sourceValue, targetValue)) {
-                                diffDetails.put(property, Map.of("source", sourceValue, "target", targetValue));
-                                hasDiff = true;
-                            }
-                        }
-
-                        if (hasDiff) {
-                            columnPropertyDiffs.put(columnName, diffDetails);
-                        }
-                    }
-
-                    // Generate ALTER statements if there are differences
-                    List<String> tableAlterStatements = new ArrayList<>();
-                    if (!colsOnlyInSource.isEmpty() || !colsOnlyInTarget.isEmpty() || !columnPropertyDiffs.isEmpty()) {
-                        // Columns only in source - ADD COLUMN statements
-                        if (!colsOnlyInSource.isEmpty()) {
-                            for (String columnName : colsOnlyInSource) {
-                                Map<String, String> col = sourceColumnMap.get(columnName);
-                                String columnDefinition = getColumnDefinition(col);
-                                tableAlterStatements.add(
-                                        "ALTER TABLE `" + tableName + "` ADD COLUMN " + columnDefinition + ";");
-                            }
-                        }
-
-                        // Columns only in target - DROP COLUMN statements
-                        if (!colsOnlyInTarget.isEmpty()) {
-                            for (String columnName : colsOnlyInTarget) {
-                                tableAlterStatements.add(
-                                        "ALTER TABLE `" + tableName + "` DROP COLUMN `" + columnName + "`;");
-                            }
-                        }
-
-                        // Column property differences - MODIFY COLUMN statements
-                        if (!columnPropertyDiffs.isEmpty()) {
-                            for (Map.Entry<String, Object> entry : columnPropertyDiffs.entrySet()) {
-                                String columnName = entry.getKey();
-                                Map<String, String> sourceCol = sourceColumnMap.get(columnName);
-                                String columnDefinition = getColumnDefinition(sourceCol);
-                                tableAlterStatements.add(
-                                        "ALTER TABLE `" + tableName + "` MODIFY COLUMN " + columnDefinition + ";");
-                            }
-                        }
-
-                        if (!tableAlterStatements.isEmpty()) {
-                            allSqlStatements.addAll(tableAlterStatements);
-                        }
-                    }
-                }
-            }
-
-            // Output JSON as array of SQL statements
             Gson gson = new GsonBuilder().setPrettyPrinting().create();
-            System.out.println(gson.toJson(allSqlStatements));
+            System.out.println(gson.toJson(statements));
         }
+    }
+
+    /**
+     * 两边都有的表:比字段,给出加字段/删字段/改字段的语句。
+     *
+     * @return 没有差异时返回 null
+     */
+    private Block diffTable(
+            Dialect sourceDialect,
+            Dialect targetDialect,
+            SqlUtils sourceSqlUtils,
+            SqlUtils targetSqlUtils,
+            String sourceSchema,
+            String targetSchema,
+            String table)
+            throws Exception {
+        Map<String, Map<String, Object>> sourceColumns =
+                columnsByName(sourceDialect.describe(sourceSqlUtils, sourceSchema, table));
+        Map<String, Map<String, Object>> targetColumns =
+                columnsByName(targetDialect.describe(targetSqlUtils, targetSchema, table));
+
+        List<String> statements = new ArrayList<>();
+        List<String> comments = new ArrayList<>();
+
+        // Columns only in source - ADD COLUMN statements
+        for (Map.Entry<String, Map<String, Object>> entry : sourceColumns.entrySet()) {
+            if (!targetColumns.containsKey(entry.getKey())) {
+                statements.add(withSemicolon(targetDialect.addColumn(targetSchema, table, entry.getValue())));
+            }
+        }
+
+        // Columns only in target - DROP COLUMN statements
+        for (String name : targetColumns.keySet()) {
+            if (!sourceColumns.containsKey(name)) {
+                statements.add(withSemicolon(targetDialect.dropColumn(targetSchema, table, name)));
+            }
+        }
+
+        // Columns in both - compare properties
+        for (Map.Entry<String, Map<String, Object>> entry : sourceColumns.entrySet()) {
+            String name = entry.getKey();
+            Map<String, Object> source = entry.getValue();
+            Map<String, Object> target = targetColumns.get(name);
+            if (target == null) {
+                continue;
+            }
+            if (columnDiffers(source, target)) {
+                // 目标库现在的是 current,源库的是 desired
+                for (String statement : targetDialect.alterColumn(targetSchema, table, name, target, source)) {
+                    statements.add(withSemicolon(statement));
+                }
+            }
+            // 主键/唯一索引靠约束,ALTER COLUMN 改不了,单独提一句
+            String sourceKey = text(source, "key");
+            String targetKey = text(target, "key");
+            if (!sourceKey.equals(targetKey)) {
+                comments.add("-- 字段 " + name + " 的索引不一致(源:" + keyLabel(sourceKey) + ",目标:" + keyLabel(targetKey)
+                        + "),约束要另外用 ALTER TABLE ... ADD/DROP CONSTRAINT 处理");
+            }
+        }
+
+        if (statements.isEmpty() && comments.isEmpty()) {
+            return null;
+        }
+
+        Block block = new Block();
+        block.comments.add("-- Differences for table: " + table);
+        block.comments.addAll(comments);
+        block.statements.addAll(statements);
+        return block;
+    }
+
+    /**
+     * 两个字段的属性有没有不一样。
+     *
+     * <p>比的是列定义能表达的那些:类型、可空、默认值、extra、注释。
+     * 字符集/排序规则只有两边都有这个概念时才比(MySQL 有,PG 没有)。
+     */
+    private boolean columnDiffers(Map<String, Object> source, Map<String, Object> target) {
+        for (String property : COLUMN_PROPERTIES) {
+            if (!Objects.equals(comparable(source, property), comparable(target, property))) {
+                return true;
+            }
+        }
+        String sourceCharset = text(source, "charset");
+        String targetCharset = text(target, "charset");
+        if (!sourceCharset.isEmpty() && !targetCharset.isEmpty()) {
+            if (!sourceCharset.equals(targetCharset)) {
+                return true;
+            }
+            if (!text(source, "collation").equals(text(target, "collation"))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * 取一个属性拿来比。
+     *
+     * <p>默认值要区分"没有默认值"(null)和"默认值就是空串"(""),
+     * 其余的 null 当空串看(PG 的注释是 null,MySQL 是空串)。
+     */
+    private Object comparable(Map<String, Object> row, String property) {
+        Object value = Values.cell(row, property);
+        if ("default".equals(property)) {
+            return value;
+        }
+        return value == null ? "" : value;
+    }
+
+    /** 补分号 —— 已经有就别再补,免得出现 ";;" */
+    private String withSemicolon(String statement) {
+        if (statement == null) {
+            return null;
+        }
+        String s = statement.trim();
+        return s.endsWith(";") ? s : s + ";";
+    }
+
+    /** 取一个属性,取不到当空串 */
+    private String text(Map<String, Object> row, String property) {
+        Object value = Values.cell(row, property);
+        return value == null ? "" : String.valueOf(value);
+    }
+
+    /** 索引类型在提示里怎么写 */
+    private String keyLabel(String key) {
+        return key == null || key.isEmpty() ? "无" : key;
+    }
+
+    /** describe 给的字段列表,按字段名建个索引 */
+    @SuppressWarnings("unchecked")
+    private Map<String, Map<String, Object>> columnsByName(Map<String, Object> structure) {
+        Map<String, Map<String, Object>> columns = new LinkedHashMap<>();
+        Object list = structure.get("columns");
+        if (!(list instanceof List)) {
+            return columns;
+        }
+        for (Object item : (List<?>) list) {
+            if (item instanceof Map) {
+                Map<String, Object> column = (Map<String, Object>) item;
+                String name = Values.cellStr(column, "name");
+                if (name != null) {
+                    columns.put(name, column);
+                }
+            }
+        }
+        return columns;
     }
 
     private void compareViews(
@@ -751,29 +707,6 @@ public class SchemaDiff implements Callable<Integer> {
         }
     }
 
-    private List<Map<String, String>> getTables(SqlUtils sqlUtils, String schema) throws Exception {
-        String sql = "SELECT TABLE_NAME, TABLE_SCHEMA FROM information_schema.TABLES";
-        if (schema != null && !schema.isEmpty()) {
-            sql += " WHERE TABLE_SCHEMA = '" + schema + "'";
-        } else {
-            sql += " WHERE TABLE_SCHEMA NOT IN ('information_schema', 'performance_schema', 'mysql', 'sys')";
-        }
-        sql += " AND TABLE_TYPE = 'BASE TABLE'";
-
-        List<String> result = sqlUtils.sql(sql).queryRowList(String.class);
-        return parseResult(result);
-    }
-
-    private String getCreateTableStatement(SqlUtils sqlUtils, String schema, String tableName) throws Exception {
-        String sql = "SHOW CREATE TABLE `" + schema + "`.`" + tableName + "`";
-        List<String> result = sqlUtils.sql(sql).queryRowList(String.class);
-        if (result != null && !result.isEmpty()) {
-            ONode o = ONode.ofJson(result.get(0));
-            return o.get("Create Table").getString();
-        }
-        return "-- Could not retrieve CREATE statement for " + tableName;
-    }
-
     private String getCreateViewStatement(SqlUtils sqlUtils, String schema, String viewName) throws Exception {
         String sql = "SHOW CREATE VIEW `" + schema + "`.`" + viewName + "`";
         List<String> result = sqlUtils.sql(sql).queryRowList(String.class);
@@ -814,75 +747,6 @@ public class SchemaDiff implements Callable<Integer> {
             return o.get("Create Event").getString();
         }
         return "-- Could not retrieve CREATE statement for event " + eventName;
-    }
-
-    private String getColumnDefinition(Map<String, String> column) {
-        StringBuilder sb = new StringBuilder();
-        sb.append("`").append(column.get("COLUMN_NAME")).append("` ");
-
-        // Use COLUMN_TYPE which includes length, precision, scale, etc.
-        String columnType = column.get("COLUMN_TYPE");
-        if (columnType != null && !columnType.isEmpty()) {
-            sb.append(columnType);
-        } else {
-            // Fallback to DATA_TYPE if COLUMN_TYPE is not available
-            sb.append(column.get("DATA_TYPE"));
-        }
-
-        // Add nullability
-        if ("NO".equals(column.get("IS_NULLABLE"))) {
-            sb.append(" NOT NULL");
-        } else {
-            sb.append(" NULL");
-        }
-
-        // Add default value
-        String defaultValue = column.get("COLUMN_DEFAULT");
-        if (defaultValue != null) {
-            if ("NULL".equals(defaultValue)) {
-                sb.append(" DEFAULT NULL");
-            } else {
-                // Handle different types of default values
-                if (defaultValue.startsWith("'") && defaultValue.endsWith("'")) {
-                    // Already quoted
-                    sb.append(" DEFAULT ").append(defaultValue);
-                } else if (defaultValue.matches("-?\\d+(\\.\\d+)?")) {
-                    // Numeric value
-                    sb.append(" DEFAULT ").append(defaultValue);
-                } else if (defaultValue.equalsIgnoreCase("CURRENT_TIMESTAMP")) {
-                    // Function call
-                    sb.append(" DEFAULT ").append(defaultValue);
-                } else {
-                    // String value, needs quoting
-                    sb.append(" DEFAULT '").append(defaultValue).append("'");
-                }
-            }
-        }
-
-        // Add extra information (AUTO_INCREMENT, etc.)
-        String extra = column.get("EXTRA");
-        if (extra != null && !extra.isEmpty()) {
-            sb.append(" ").append(extra.toUpperCase());
-        }
-
-        // Add column comment
-        String comment = column.get("COLUMN_COMMENT");
-        if (comment != null && !comment.isEmpty()) {
-            sb.append(" COMMENT '").append(comment.replace("'", "''")).append("'");
-        }
-
-        return sb.toString();
-    }
-
-    private List<Map<String, String>> getColumns(SqlUtils sqlUtils, String schema, String table) throws Exception {
-        String sql = "SELECT COLUMN_NAME, COLUMN_TYPE, DATA_TYPE, IS_NULLABLE, COLUMN_DEFAULT, "
-                + "CHARACTER_SET_NAME, COLLATION_NAME, EXTRA, COLUMN_KEY, COLUMN_COMMENT, ORDINAL_POSITION "
-                + "FROM information_schema.COLUMNS"
-                + " WHERE TABLE_SCHEMA = '"
-                + schema + "' AND TABLE_NAME = '" + table + "'" + " ORDER BY ORDINAL_POSITION";
-
-        List<String> result = sqlUtils.sql(sql).queryRowList(String.class);
-        return parseResult(result);
     }
 
     private List<Map<String, String>> getViews(SqlUtils sqlUtils, String schema) throws Exception {
@@ -961,26 +825,13 @@ public class SchemaDiff implements Callable<Integer> {
 
     // Removed outputResult method as we now output JSON directly as an array of SQL statements
 
-    private String getDatabaseName(SqlUtils sqlUtils) throws Exception {
-        try {
-            // For MySQL, we can get the current database name
-            List<String> result = sqlUtils.sql("SELECT DATABASE()").queryRowList(String.class);
-            if (result != null && !result.isEmpty() && result.get(0) != null) {
-                // Parse the JSON result to extract the database name
-                String jsonResult = result.get(0);
-                ONode o = ONode.ofJson(jsonResult);
-                return o.get("DATABASE()").getString();
-            }
-        } catch (Exception e) {
-            // If DATABASE() fails, try another approach
-            log.warn("Could not determine database name: {}", e.getMessage());
-        }
-        return null;
-    }
-
-    private boolean schemaExists(SqlUtils sqlUtils, String schema) throws Exception {
-        String sql = "SELECT SCHEMA_NAME FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = '" + schema + "'";
-        List<String> result = sqlUtils.sql(sql).queryRowList(String.class);
-        return result != null && !result.isEmpty();
+    /**
+     * 一块输出:注释行 + SQL 语句。
+     *
+     * <p>text 模式原样打印,json 模式只收能执行的语句。
+     */
+    private static final class Block {
+        final List<String> comments = new ArrayList<>();
+        final List<String> statements = new ArrayList<>();
     }
 }

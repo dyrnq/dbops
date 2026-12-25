@@ -58,16 +58,21 @@ public interface Dialect {
     Map<String, Object> kill(SqlUtils sqlUtils, long id, boolean statementOnly) throws SQLException;
 
     /**
-     * 是否支持按 schema 生成 DDL。
+     * 是否支持 MySQL 那套 {@code SHOW CREATE ...} 的对象。
      *
-     * <p>{@code schema-diff} 和 {@code schema-to-doris} 都依赖 {@code SHOW CREATE TABLE} 这类
-     * MySQL 专有语法,PG 没有等价物,所以在 PG 上这两个命令会明确报"只支持 MySQL",
-     * 而不是抛一堆看不懂的 SQL 错误。
+     * <p>表级别的比对两个方言都支持,但视图、存储过程、函数、触发器、事件这些
+     * 只有 MySQL 有等价实现(它们靠 {@code SHOW CREATE VIEW} / {@code SHOW CREATE TRIGGER}
+     * 这类语句),PG 上只能明确说"不支持",而不是抛一堆看不懂的 SQL 错误。
+     *
+     * @see #ddl(SqlUtils, String, String)
      */
     boolean supportsSchemaDdl();
 
     /**
      * 表结构:字段 + 索引。
+     *
+     * <p>字段统一成同一个形状,两个方言才能拿来对比:
+     * name / type / nullable / default / extra / key / comment / charset / collation。
      *
      * @param schema 表所在的 schema;null 或空 = 当前所在的 schema
      * @param table 表名
@@ -84,4 +89,48 @@ public interface Dialect {
      * @return 建表语句,拿到就能直接执行
      */
     String ddl(SqlUtils sqlUtils, String schema, String table) throws SQLException;
+
+    /**
+     * 某个 schema 下的表名。
+     *
+     * @param schema 所在的 schema;null 或空 = 当前所在的 schema
+     */
+    List<String> tableNames(SqlUtils sqlUtils, String schema) throws SQLException;
+
+    /** 当前所在的 schema(MySQL 里就是库名) */
+    String currentSchema(SqlUtils sqlUtils) throws SQLException;
+
+    /** 这个 schema 存不存在 */
+    boolean schemaExists(SqlUtils sqlUtils, String schema) throws SQLException;
+
+    /** 标识符加引号(MySQL 是反引号,PG 是双引号) */
+    String quote(String ident);
+
+    /**
+     * 字段定义,就是 {@code ADD COLUMN} / {@code MODIFY COLUMN} 后面那一段。
+     *
+     * @param column {@link #describe} 给的字段信息
+     */
+    String columnDefinition(Map<String, Object> column);
+
+    /** 加字段的语句 */
+    String addColumn(String schema, String table, Map<String, Object> column);
+
+    /** 删字段的语句 */
+    String dropColumn(String schema, String table, String column);
+
+    /**
+     * 改字段的语句。
+     *
+     * <p>MySQL 一条 {@code MODIFY COLUMN} 就够了;PG 要按差在哪拆成改类型、改可空、
+     * 改默认值、改注释几条。
+     *
+     * @param current 目标库现在这个字段的样子
+     * @param desired 要变成的样子(取自源库)
+     */
+    List<String> alterColumn(
+            String schema, String table, String column, Map<String, Object> current, Map<String, Object> desired);
+
+    /** 删表的语句 */
+    String dropTable(String schema, String table);
 }

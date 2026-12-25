@@ -11,6 +11,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import org.noear.solon.data.sql.SqlUtils;
 
 /**
@@ -311,8 +312,8 @@ public class PostgreSqlDialect implements Dialect {
                 "comment");
 
         List<String> parts = new ArrayList<>();
-        for (Map row : columnRows) {
-            parts.add("    " + pgColumnDefinition(row));
+        for (Map<String, Object> column : pgColumns(columnRows)) {
+            parts.add("    " + columnDefinition(column));
         }
         for (Map row : constraints) {
             String name = Values.cellStr(row, "name");
@@ -366,11 +367,14 @@ public class PostgreSqlDialect implements Dialect {
             col.put("type", Values.cell(row, "type"));
             col.put("nullable", Values.cell(row, "nullable"));
             col.put("default", Values.cell(row, "default_value"));
-            // PG 没有 MySQL 的 EXTRA,用 identity 顶一下 AUTO_INCREMENT 的位置
+            // PG 没有 MySQL 的 EXTRA,这里放 identity 那句话,正好能写进 DDL
             String identity = Values.cellStr(row, "identity");
-            col.put("extra", identity == null || identity.isEmpty() ? "" : "auto_increment");
+            col.put("extra", identity == null ? "" : identity);
             col.put("key", "");
             col.put("comment", Values.cell(row, "comment"));
+            // PG 没有字符集的概念,排序规则也基本跟着库走,这里留空
+            col.put("charset", "");
+            col.put("collation", "");
             list.add(col);
         }
         return list;
@@ -443,27 +447,141 @@ public class PostgreSqlDialect implements Dialect {
     }
 
     /** 一个字段的建表语句 */
-    private String pgColumnDefinition(Map row) {
-        StringBuilder sb = new StringBuilder();
-        sb.append(quote(Values.cellStr(row, "name"))).append(" ").append(Values.cellStr(row, "type"));
+    @Override
+    public String columnDefinition(Map<String, Object> column) {
+        String name = Values.cellStr(column, "name");
+        String type = Values.cellStr(column, "type");
+        if (type == null || type.isEmpty()) {
+            throw new IllegalArgumentException("字段 " + name + " 没有类型信息,生成不了列定义");
+        }
 
-        String identity = Values.cellStr(row, "identity");
+        StringBuilder sb = new StringBuilder();
+        sb.append(quote(name)).append(" ").append(type);
+
+        String identity = Values.cellStr(column, "extra");
         if (identity != null && !identity.isEmpty()) {
             // identity 是类型的一部分,必须紧跟在类型后面
             sb.append(" ").append(identity);
         }
 
-        sb.append(" ").append("NO".equalsIgnoreCase(Values.cellStr(row, "nullable")) ? "NOT NULL" : "NULL");
+        sb.append(" ").append("NO".equalsIgnoreCase(Values.cellStr(column, "nullable")) ? "NOT NULL" : "NULL");
 
-        String defaultValue = Values.cellStr(row, "default_value");
+        String defaultValue = Values.cellStr(column, "default");
         if (defaultValue != null && !defaultValue.isEmpty() && (identity == null || identity.isEmpty())) {
             sb.append(" DEFAULT ").append(defaultValue);
         }
         return sb.toString();
     }
 
+    @Override
+    public List<String> tableNames(SqlUtils sqlUtils, String schema) throws SQLException {
+        String sch = schema == null || schema.isBlank() ? currentSchema(sqlUtils) : schema;
+        List<Map> rows = Rows.orEmpty(sqlUtils.sql(
+                        "SELECT c.relname AS table_name FROM pg_catalog.pg_class c "
+                                + "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
+                                + "WHERE n.nspname = ? AND c.relkind IN ('r','p') ORDER BY c.relname",
+                        sch)
+                .queryRowList(Map.class));
+        List<String> names = new ArrayList<>();
+        for (Map row : rows) {
+            String name = Values.cellStr(row, "table_name");
+            if (name != null) {
+                names.add(name);
+            }
+        }
+        return names;
+    }
+
+    @Override
+    public String addColumn(String schema, String table, Map<String, Object> column) {
+        return "ALTER TABLE " + qualified(schema, table) + " ADD COLUMN " + columnDefinition(column);
+    }
+
+    @Override
+    public boolean schemaExists(SqlUtils sqlUtils, String schema) throws SQLException {
+        // pg_namespace 里是全部的 schema。
+        // information_schema.schemata 只列当前用户有权限的,用户对某个 schema 只有 USAGE
+        // 的时候那儿就没有它,会误报"schema 不存在"。
+        List<Map> rows =
+                Rows.orEmpty(sqlUtils.sql("SELECT nspname FROM pg_catalog.pg_namespace WHERE nspname = ?", schema)
+                        .queryRowList(Map.class));
+        return !rows.isEmpty();
+    }
+
+    @Override
+    public String dropColumn(String schema, String table, String column) {
+        return "ALTER TABLE " + qualified(schema, table) + " DROP COLUMN " + quote(column);
+    }
+
+    @Override
+    public List<String> alterColumn(
+            String schema, String table, String column, Map<String, Object> current, Map<String, Object> desired) {
+        List<String> statements = new ArrayList<>();
+        String tableRef = qualified(schema, table);
+        String columnRef = quote(column);
+
+        // 类型
+        String currentType = Values.cellStr(current, "type");
+        String desiredType = Values.cellStr(desired, "type");
+        if (desiredType != null && !desiredType.equals(currentType)) {
+            // USING 是必须的:PG 不会自己把旧值转成新类型
+            statements.add("ALTER TABLE " + tableRef + " ALTER COLUMN " + columnRef + " TYPE " + desiredType + " USING "
+                    + columnRef + "::" + desiredType);
+        }
+
+        // 可空
+        boolean currentNotNull = "NO".equalsIgnoreCase(Values.cellStr(current, "nullable"));
+        boolean desiredNotNull = "NO".equalsIgnoreCase(Values.cellStr(desired, "nullable"));
+        if (currentNotNull != desiredNotNull) {
+            statements.add("ALTER TABLE " + tableRef + " ALTER COLUMN " + columnRef
+                    + (desiredNotNull ? " SET NOT NULL" : " DROP NOT NULL"));
+        }
+
+        // 默认值
+        String currentDefault = Values.cellStr(current, "default");
+        String desiredDefault = Values.cellStr(desired, "default");
+        if (!Objects.equals(currentDefault, desiredDefault)) {
+            statements.add("ALTER TABLE " + tableRef + " ALTER COLUMN " + columnRef
+                    + (desiredDefault == null || desiredDefault.isEmpty()
+                            ? " DROP DEFAULT"
+                            : " SET DEFAULT " + desiredDefault));
+        }
+
+        // identity
+        String currentIdentity = Values.cellStr(current, "extra");
+        String desiredIdentity = Values.cellStr(desired, "extra");
+        if (!Objects.equals(currentIdentity, desiredIdentity)) {
+            if (desiredIdentity == null || desiredIdentity.isEmpty()) {
+                statements.add("ALTER TABLE " + tableRef + " ALTER COLUMN " + columnRef + " DROP IDENTITY");
+            } else {
+                // 默认值那条在上面,先去掉默认值再加 identity,不然 PG 会说列上已经有默认值了
+                statements.add("ALTER TABLE " + tableRef + " ALTER COLUMN " + columnRef + " ADD " + desiredIdentity);
+            }
+        }
+
+        // 注释
+        String currentComment = Values.cellStr(current, "comment");
+        String desiredComment = Values.cellStr(desired, "comment");
+        if (!Objects.equals(nullToEmpty(currentComment), nullToEmpty(desiredComment))) {
+            statements.add("COMMENT ON COLUMN " + tableRef + "." + columnRef + " IS "
+                    + (desiredComment == null || desiredComment.isEmpty() ? "NULL" : literal(desiredComment)));
+        }
+        return statements;
+    }
+
+    @Override
+    public String dropTable(String schema, String table) {
+        return "DROP TABLE " + qualified(schema, table);
+    }
+
+    /** null 当空串 */
+    private String nullToEmpty(String value) {
+        return value == null ? "" : value;
+    }
+
     /** 当前连接所在的 schema */
-    private String currentSchema(SqlUtils sqlUtils) throws SQLException {
+    @Override
+    public String currentSchema(SqlUtils sqlUtils) throws SQLException {
         Object value = sqlUtils.sql("select current_schema()").queryValue();
         String schema = value == null ? null : String.valueOf(value);
         return schema == null || schema.isBlank() ? "public" : schema;
@@ -475,7 +593,8 @@ public class PostgreSqlDialect implements Dialect {
     }
 
     /** 标识符加双引号 */
-    private String quote(String ident) {
+    @Override
+    public String quote(String ident) {
         if (ident == null) {
             return "\"\"";
         }
