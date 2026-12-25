@@ -1,6 +1,7 @@
 package com.dyrnq.dbops.dialect;
 
 import com.dyrnq.dbops.Constants;
+import com.dyrnq.dbops.utils.Rows;
 import java.sql.SQLException;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -22,14 +23,19 @@ public class MySqlDialect implements Dialect {
 
     @Override
     public List<Map> tables(SqlUtils sqlUtils) throws SQLException {
-        return sqlUtils.sql("SELECT * FROM information_schema.TABLES WHERE table_schema = DATABASE();")
-                .queryRowList(Map.class);
+        return Rows.orEmpty(sqlUtils.sql("SELECT * FROM information_schema.TABLES WHERE table_schema = DATABASE();")
+                .queryRowList(Map.class));
     }
 
     @Override
-    public Map<String, String> variables(SqlUtils sqlUtils) throws SQLException {
+    public Map<String, String> variables(SqlUtils sqlUtils, String like) throws SQLException {
         Map<String, String> map = new LinkedHashMap<>();
-        for (String row : sqlUtils.sql("show variables").queryRowList(String.class)) {
+        // 带了过滤条件就让数据库自己筛,别把几百行都拉回来再扔
+        String sql = like == null ? "show variables" : "show variables like ?";
+        List<String> rows = like == null
+                ? sqlUtils.sql(sql).queryRowList(String.class)
+                : sqlUtils.sql(sql, like).queryRowList(String.class);
+        for (String row : Rows.orEmpty(rows)) {
             ONode o = ONode.ofJson(row);
             map.put(o.get("Variable_name").getString(), o.get("Value").getString());
         }
@@ -61,7 +67,7 @@ public class MySqlDialect implements Dialect {
         objectMap.put("databases", sqlUtils.sql("SHOW DATABASES;").queryValueList());
 
         if (withVars) {
-            objectMap.put("vars", variables(sqlUtils));
+            objectMap.put("vars", variables(sqlUtils, null));
         }
         return objectMap;
     }

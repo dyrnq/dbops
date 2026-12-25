@@ -325,6 +325,11 @@ assert "exec 支持 PostgreSQL 数据源" '^\{"n":1\}$' exec --ds pg -s "select 
 step "variables —— 服务器变量"
 assert "variables 返回了 version 变量" '"version"[[:space:]]*:' variables
 assert "variables 支持 PostgreSQL 数据源" '"server_version"[[:space:]]*:' variables --ds pg
+assert "variables --like 能按名字过滤" '"log_' variables --like 'log_%'
+assert "variables --like 能精确到一个变量" '"innodb_buffer_pool_size"' \
+  variables --like 'innodb_buffer_pool_size'
+assert "variables --like 支持 PostgreSQL 数据源" '"log_' variables --ds pg --like 'log_%'
+assert "variables --like 匹配不到时给空对象" '^\{\}$' variables --like 'nosuch_%'
 
 step "info —— 服务器概要信息"
 assert "info 返回了 java_version" '"java_version"[[:space:]]*:' info

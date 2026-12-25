@@ -76,6 +76,18 @@ java -jar target/dbops.jar exec --sql "SHOW SLAVES;" | jq
 java -jar target/dbops.jar exec --sql "SHOW VARIABLES LIKE '%gtid%';" | jq
 java -jar target/dbops.jar exec --sql "SHOW CREATE TABLE example.hello;" | jq -r '."Create Table"'
 ```
+### variables
+
+服务器参数有几百条，用 `--like` 按名字过滤（SQL `LIKE` 的写法：`%` 匹配任意长，`_` 匹配一个字符，大小写敏感）：
+
+```bash
+java -jar target/dbops.jar variables | jq
+java -jar target/dbops.jar variables --like 'log_%' | jq
+java -jar target/dbops.jar variables --like 'innodb_buffer_pool_size' | jq -r '.[]'
+```
+
+过滤是交给数据库做的（MySQL `SHOW VARIABLES LIKE`、PG `pg_settings ... WHERE name LIKE`），不是把全部拉回来再筛。
+
 ### schema-diff
 
 ```bash

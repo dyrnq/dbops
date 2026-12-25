@@ -4,6 +4,7 @@ import cn.hutool.json.JSONArray;
 import cn.hutool.json.JSONObject;
 import cn.hutool.json.JSONUtil;
 import com.dyrnq.dbops.Constants;
+import com.dyrnq.dbops.utils.Rows;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -38,14 +39,22 @@ public class PostgreSqlDialect implements Dialect {
 
     @Override
     public List<Map> tables(SqlUtils sqlUtils) throws SQLException {
-        return sqlUtils.sql("SELECT * FROM information_schema.tables WHERE table_schema = current_schema();")
-                .queryRowList(Map.class);
+        return Rows.orEmpty(
+                sqlUtils.sql("SELECT * FROM information_schema.tables WHERE table_schema = current_schema();")
+                        .queryRowList(Map.class));
     }
 
     @Override
-    public Map<String, String> variables(SqlUtils sqlUtils) throws SQLException {
+    public Map<String, String> variables(SqlUtils sqlUtils, String like) throws SQLException {
         Map<String, String> map = new LinkedHashMap<>();
-        for (Map row : sqlUtils.sql("SELECT name, setting FROM pg_settings").queryRowList(Map.class)) {
+        // 带了过滤条件就让数据库自己筛,别把几百行都拉回来再扔
+        String sql = like == null
+                ? "SELECT name, setting FROM pg_settings"
+                : "SELECT name, setting FROM pg_settings WHERE name LIKE ?";
+        List<Map> rows = like == null
+                ? sqlUtils.sql(sql).queryRowList(Map.class)
+                : sqlUtils.sql(sql, like).queryRowList(Map.class);
+        for (Map row : Rows.orEmpty(rows)) {
             Object name = row.get("name");
             Object setting = row.get("setting");
             map.put(name == null ? "" : name.toString(), setting == null ? "" : setting.toString());
@@ -80,7 +89,7 @@ public class PostgreSqlDialect implements Dialect {
                         .queryValueList());
 
         if (withVars) {
-            objectMap.put("vars", variables(sqlUtils));
+            objectMap.put("vars", variables(sqlUtils, null));
         }
         return objectMap;
     }
@@ -107,7 +116,7 @@ public class PostgreSqlDialect implements Dialect {
         // PG 的 EXPLAIN 默认是一行行文本,FORMAT JSON 才有结构
         // ANALYZE 会真的跑一遍,拿到的是实际耗时(写操作在事务里跑完会回滚)
         String stmt = analyze ? "EXPLAIN (ANALYZE true, BUFFERS true, FORMAT JSON) " : "EXPLAIN (FORMAT JSON) ";
-        List<Map> rows = sqlUtils.sql(stmt + sql).queryRowList(Map.class);
+        List<Map> rows = Rows.orEmpty(sqlUtils.sql(stmt + sql).queryRowList(Map.class));
         if (rows.isEmpty()) {
             return new ArrayList<>();
         }

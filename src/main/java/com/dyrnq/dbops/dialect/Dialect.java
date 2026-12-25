@@ -24,8 +24,13 @@ public interface Dialect {
     /** 当前 schema 下的表 */
     List<Map> tables(SqlUtils sqlUtils) throws SQLException;
 
-    /** 服务器参数:参数名 -> 参数值 */
-    Map<String, String> variables(SqlUtils sqlUtils) throws SQLException;
+    /**
+     * 服务器参数:参数名 -> 参数值。
+     *
+     * @param like 参数名的 SQL LIKE 模式(大小写敏感, {@code %} 匹配任意长, {@code _} 匹配一个字符);
+     *             null = 不过滤,全量返回
+     */
+    Map<String, String> variables(SqlUtils sqlUtils, String like) throws SQLException;
 
     /** 服务器概要信息 */
     Map<String, Object> info(SqlUtils sqlUtils, boolean withVars) throws SQLException;
