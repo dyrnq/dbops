@@ -121,7 +121,7 @@ else
 fi
 
 step "help of every subcommand"
-SUBCOMMANDS="db tables exec variables info process bcrypt schema-diff schema-to-doris version kill explain"
+SUBCOMMANDS="db tables exec variables info process bcrypt schema-diff schema-to-doris version kill explain desc ddl"
 for c in ${SUBCOMMANDS}; do
   if ! run_dbops "${c}" --help >/dev/null 2>&1; then
     fail "\`${c} --help\` failed"
@@ -196,6 +196,8 @@ expect_reflection_ok() {
 expect_reflection_ok "db" run_dbops db
 expect_reflection_ok "exec" run_dbops exec -s "select 1"
 expect_reflection_ok "explain" run_dbops explain -s "select 1"
+expect_reflection_ok "desc" run_dbops desc some_table
+expect_reflection_ok "ddl" run_dbops ddl some_table
 
 # ---------------------------------------------------------------- 阶段 3
 step "数据源名不存在 —— 给可读提示，而不是 solon 内部的空指针"

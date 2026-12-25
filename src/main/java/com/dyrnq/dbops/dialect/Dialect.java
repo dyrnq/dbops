@@ -65,4 +65,23 @@ public interface Dialect {
      * 而不是抛一堆看不懂的 SQL 错误。
      */
     boolean supportsSchemaDdl();
+
+    /**
+     * 表结构:字段 + 索引。
+     *
+     * @param schema 表所在的 schema;null 或空 = 当前所在的 schema
+     * @param table 表名
+     * @return 里面带 {@code table} / {@code schema} / {@code columns} / {@code indexes};
+     *         表不存在时 columns 是空的
+     */
+    Map<String, Object> describe(SqlUtils sqlUtils, String schema, String table) throws SQLException;
+
+    /**
+     * 建表语句。
+     *
+     * @param schema 表所在的 schema;null 或空 = 当前所在的 schema
+     * @param table 表名
+     * @return 建表语句,拿到就能直接执行
+     */
+    String ddl(SqlUtils sqlUtils, String schema, String table) throws SQLException;
 }

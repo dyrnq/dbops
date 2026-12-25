@@ -244,6 +244,23 @@ else
   psql_exec() { psql -h 127.0.0.1 -p "${PG_PORT}" -U postgres -d postgres "$@"; }
 fi
 
+# 从标准输入读 SQL 执行。
+# docker 模式要加 -i 才能把宿主机的标准输入送进容器。
+mysql_run_sql() {
+  if [ "${DB_MODE}" = "docker" ]; then
+    docker exec -i "${MYSQL_CONTAINER}" mysql -h 127.0.0.1 -uroot -p"${MYSQL_PASSWORD}" "$@"
+  else
+    mysql -h 127.0.0.1 -P "${MYSQL_PORT}" -uroot -p"${MYSQL_PASSWORD}" "$@"
+  fi
+}
+psql_run_sql() {
+  if [ "${DB_MODE}" = "docker" ]; then
+    docker exec -i "${PG_CONTAINER}" psql -U postgres "$@"
+  else
+    psql -h 127.0.0.1 -p "${PG_PORT}" -U postgres -d postgres "$@"
+  fi
+}
+
 mysql_exec -e "
 CREATE DATABASE IF NOT EXISTS ${SCHEMA_A};
 CREATE DATABASE IF NOT EXISTS ${SCHEMA_B};
@@ -352,6 +369,57 @@ assert "explain --analyze 在 MySQL 上拿到真实耗时" 'actual time' \
   explain --analyze -s "select 1"
 assert "explain --analyze 在 PostgreSQL 上拿到真实耗时" '"Actual Total Time"' \
   explain --ds pg --analyze -s "select 1"
+
+step "desc —— 表结构"
+assert "desc 能列出字段" "\"name\"[[:space:]]*:[[:space:]]*\"id\"" desc "${TABLE_A}"
+assert "desc 能列出字段类型" "\"type\"[[:space:]]*:[[:space:]]*\"varchar\(" desc "${TABLE_A}"
+assert "desc 能认出主键" "\"key\"[[:space:]]*:[[:space:]]*\"PRI\"" desc "${TABLE_A}"
+assert "desc 能列出索引" '"indexes"[[:space:]]*:' desc "${TABLE_A}"
+assert "desc 支持 PostgreSQL 数据源" "\"name\"[[:space:]]*:[[:space:]]*\"id\"" desc --ds pg "${PG_TABLE}"
+assert "desc 在 PostgreSQL 上能认出主键" "\"key\"[[:space:]]*:[[:space:]]*\"PRI\"" desc --ds pg "${PG_TABLE}"
+assert_fails "desc 遇到不存在的表要报错" '不存在' desc nosuchtable
+
+step "ddl —— 建表语句"
+assert "ddl 能给出建表语句" 'CREATE TABLE' ddl "${TABLE_A}"
+assert "ddl 能带上表名" "\`${TABLE_A}\`" ddl "${TABLE_A}"
+assert "ddl 能带上字段名" '\`id\`' ddl "${TABLE_A}"
+assert "ddl 支持 PostgreSQL 数据源" 'CREATE TABLE' ddl --ds pg "${PG_TABLE}"
+assert "ddl 在 PostgreSQL 上带出主键约束" 'PRIMARY KEY' ddl --ds pg "${PG_TABLE}"
+assert_fails "ddl 遇到不存在的表要报错" '不存在' ddl nosuchtable
+
+step "导出来的建表语句真能建出表"
+# 建表语句不是"看着像",得真能执行。
+# 换个地方建一遍 —— MySQL 换个库,PostgreSQL 换个 schema —— 免得和原来的表撞名字。
+mysql_ddl="$(run_dbops ddl "${TABLE_A}")"
+{
+  printf 'CREATE DATABASE IF NOT EXISTS %s_copy;\n' "${SCHEMA_A}"
+  printf 'USE %s_copy;\n' "${SCHEMA_A}"
+  printf '%s\n' "${mysql_ddl}" | sed "s/\`${TABLE_A}\`/\`${TABLE_A}_copy\`/"
+} >"${WORK_DIR}/mysql_ddl.sql"
+if mysql_run_sql <"${WORK_DIR}/mysql_ddl.sql" >/dev/null 2>&1; then
+  assert "MySQL 的建表语句能原样建出表来" "\"name\"[[:space:]]*:[[:space:]]*\"id\"" \
+    desc --schema "${SCHEMA_A}_copy" "${TABLE_A}_copy"
+else
+  fail "MySQL 的建表语句执行不了"
+  mysql_run_sql <"${WORK_DIR}/mysql_ddl.sql" 2>&1 | tail -5
+fi
+mysql_exec -e "DROP DATABASE IF EXISTS ${SCHEMA_A}_copy;" >/dev/null 2>&1 || true
+
+pg_ddl="$(run_dbops ddl --ds pg "${PG_TABLE}")"
+{
+  printf 'CREATE SCHEMA IF NOT EXISTS ddl_copy;\n'
+  printf '%s\n' "${pg_ddl}" |
+    sed -e "s/\"[A-Za-z_][A-Za-z0-9_]*\"\.\"${PG_TABLE}\"/\"ddl_copy\".\"${PG_TABLE}_copy\"/g" \
+      -e "s/\"${PG_TABLE}\"/\"${PG_TABLE}_copy\"/g"
+} >"${WORK_DIR}/pg_ddl.sql"
+if psql_run_sql <"${WORK_DIR}/pg_ddl.sql" >/dev/null 2>&1; then
+  assert "PostgreSQL 的建表语句能原样建出表来" "\"name\"[[:space:]]*:[[:space:]]*\"id\"" \
+    desc --ds pg --schema ddl_copy "${PG_TABLE}_copy"
+else
+  fail "PostgreSQL 的建表语句执行不了"
+  psql_run_sql <"${WORK_DIR}/pg_ddl.sql" 2>&1 | tail -5
+fi
+psql_exec -c "DROP SCHEMA IF EXISTS ddl_copy CASCADE;" >/dev/null 2>&1 || true
 
 step "kill —— 杀掉一个连接"
 # 起一个跑长查询的连接,拿到它的 id,再杀掉 —— 顺带验证"真能杀掉",不只是返回一句 ok

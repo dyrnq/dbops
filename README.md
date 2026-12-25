@@ -35,6 +35,8 @@ MySQL 和 PostgreSQL 都能用。方言差异收在 `com.dyrnq.dbops.dialect` �
 | `process` | ✅ | ✅ | PG 用 `pg_stat_activity`，列名对齐 `SHOW PROCESSLIST` |
 | `kill` | ✅ | ✅ | PG 用 `pg_terminate_backend` / `pg_cancel_backend` |
 | `explain` | ✅ | ✅ | PG 用 `EXPLAIN (FORMAT JSON)` |
+| `desc` | ✅ | ✅ | PG 用 `pg_attribute` / `pg_index` |
+| `ddl` | ✅ | ✅ | MySQL 用 `SHOW CREATE TABLE`；PG 从 `pg_catalog` 反推 |
 | `bcrypt` | ✅ | ✅ | 与数据库无关 |
 | `version` | ✅ | ✅ | 与数据库无关 |
 | `schema-diff` | ✅ | ❌ | 依赖 `SHOW CREATE TABLE`，PG 没有等价实现 |
@@ -124,6 +126,37 @@ java -jar target/dbops.jar explain --analyze --sql "SELECT * FROM t_user WHERE i
 
 `--analyze` 会**真的执行**这条语句，好拿到真实耗时和实际行数。
 MySQL 上写操作会真的生效（PG 里则在事务里跑完回滚），所以拿不准就别加这个参数。
+
+### desc
+
+看一张表长什么样：字段、类型、能不能为空、默认值、主键／唯一／普通索引、注释。
+
+```bash
+java -jar target/dbops.jar desc t_user | jq
+java -jar target/dbops.jar desc t_user | jq -r '.columns[] | "\(.name)\t\(.type)\t\(.nullable)\t\(.key)"'
+java -jar target/dbops.jar desc --ds pg t_user | jq
+```
+
+`key` 的取值和 MySQL 一样：`PRI` 主键、`UNI` 唯一索引、`MUL` 普通索引、空串表示没索引。
+表不在当前库里时，用 `--schema` 指定（MySQL 里就是库名）：
+
+```bash
+java -jar target/dbops.jar desc --schema other_db t_user
+```
+
+### ddl
+
+导出一张表的建表语句。输出是纯 SQL，不套 JSON，方便直接重定向成文件：
+
+```bash
+java -jar target/dbops.jar ddl t_user > init.sql
+java -jar target/dbops.jar ddl --ds pg t_user
+```
+
+MySQL 上就是 `SHOW CREATE TABLE` 的原话。PG 上没有这个命令，建表语句是从
+`pg_catalog` 反推的：字段用 `format_type` 给出的原始类型，主键／唯一／外键／检查约束
+按 `pg_get_constraintdef` 原样带出来，表和字段的注释用 `COMMENT ON` 语句补上，
+不是约束撑起来的索引单独用 `CREATE INDEX` 列在后面。
 
 ## development
 
